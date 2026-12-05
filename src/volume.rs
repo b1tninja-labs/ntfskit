@@ -1,8 +1,10 @@
 //! A volume: the boot sector, the `$MFT` stream and a reader for the streams of file records.
 //!
 //! Everything here is built from the modules below it and from the secondary layouts recorded in
-//! `docs/sources.md` (rows `ntfs.mft.bootstrap` and `ntfs.read.stream`); no real volume has been
-//! read yet.
+//! `docs/sources.md` (rows `ntfs.mft.bootstrap` and `ntfs.read.stream`). One real Windows volume
+//! (512-byte sectors) agreed with them (`docs/sources.md`, "Real-volume check"); 4Kn sectors, the
+//! VCN unit of index records smaller than a cluster and a resident compressed flag remain
+//! unverified.
 //!
 //! Choices made here, where the sources are silent:
 //!
@@ -13,8 +15,9 @@
 //!   which is given only a record and so cannot name the record's index, still refuses a record
 //!   that has one. Only the list's own entries are followed: an extension record's own list is
 //!   ignored, and each distinct extension record is read once, so no cycle can loop. At most
-//!   [`MAX_EXTENSION_RECORDS`] distinct extension records are named per list and the list value is
-//!   at most [`MAX_LIST_BYTES`] bytes. Extension records must be in use and name the base record's
+//!   [`MAX_EXTENSION_RECORDS`] distinct extension records are loaded per request (those named by
+//!   entries for the requested type and name; records for other streams are not counted) and the
+//!   list value is at most [`MAX_LIST_BYTES`] bytes. Extension records must be in use and name the base record's
 //!   index as their base reference (the base reference's sequence is not compared). Every list
 //!   entry naming the requested type and name must find an attribute with that type, name and id
 //!   in the record it names (the base record when it names the base's own index), carry the
@@ -629,6 +632,10 @@ impl<S: ByteSource> Volume<S> {
     ///
     /// Asking for the `$ATTRIBUTE_LIST` itself returns the list's own stream.
     ///
+    /// `name` is matched **case-sensitively**, unit for unit. NTFS compares stream names
+    /// case-insensitively (unverified; no `$UpCase` is consulted here), so `"ADS"` does not find
+    /// a stream stored as `"ads"`.
+    ///
     /// # Errors
     ///
     /// Errors of [`read_record`](Self::read_record), of the attributes and of the stream;
@@ -699,14 +706,16 @@ impl<S: ByteSource> Volume<S> {
         let mut distinct: Vec<u64> = Vec::new();
         for item in attrlist::walk(&value) {
             let entry = item?;
-            let at = entry.reference().index();
-            if at != index && !distinct.contains(&at) {
-                if distinct.len() >= MAX_EXTENSION_RECORDS {
-                    return Err(Error::Limit("extension records"));
-                }
-                distinct.push(at);
-            }
             if entry.type_code() == ty.code() && entry.name().units().eq(name.encode_utf16()) {
+                // Only the records that hold the requested stream count against the cap: a file
+                // with many records for other streams still serves a small one.
+                let at = entry.reference().index();
+                if at != index && !distinct.contains(&at) {
+                    if distinct.len() >= MAX_EXTENSION_RECORDS {
+                        return Err(Error::Limit("extension records"));
+                    }
+                    distinct.push(at);
+                }
                 wanted.push(entry);
             }
         }
@@ -947,11 +956,20 @@ impl MirrorReport {
         &self.states
     }
 
-    /// Whether any record is not [`MirrorState::Same`]. An empty report (an MFT of no whole
-    /// record) is not a difference.
+    /// Whether any record is [`MirrorState::Differs`]: both copies parsed and are not equal. A
+    /// record that could not be read or parsed ([`MirrorState::MftUnreadable`],
+    /// [`MirrorState::MirrorUnreadable`]) is **not** a difference: it is reported in
+    /// [`states`](Self::states) only, because a mirror region too small for every record (the
+    /// boot sector proves room for one) or a missing mirror says nothing about the two copies.
+    /// Callers that treat an unreadable mirror as a finding read `states`. An empty report (an MFT
+    /// of no whole record) is not a difference.
+    ///
+    /// The comparison is of the fixed-up record bytes with the update sequence array masked, so
+    /// the log sequence number and the slack bytes count: two copies that differ only there
+    /// differ.
     #[must_use]
     pub fn differs(&self) -> bool {
-        self.states.iter().any(|s| *s != MirrorState::Same)
+        self.states.contains(&MirrorState::Differs)
     }
 }
 

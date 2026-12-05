@@ -38,6 +38,8 @@ pub mod p {
     pub const FLAGGED: u64 = 30;
     /// A file whose record has a `$REPARSE_POINT` attribute.
     pub const WITH_ATTR: u64 = 31;
+    /// Directory (record 13, unused by [`super::path_image`]) written by [`super::posix_image`].
+    pub const POSIX: u64 = 13;
 }
 
 /// The content of `\Windows\System32\config\SYSTEM` in [`path_image`].
@@ -180,5 +182,21 @@ pub fn path_image() -> Vec<u8> {
     }
     let table = upcase_table();
     v[140 * CLUSTER..140 * CLUSTER + table.len()].copy_from_slice(&table);
+    v
+}
+
+/// [`path_image`] plus a directory (record [`p::POSIX`]) holding two POSIX-namespace (0) names that
+/// differ only in case, `Foo` first (to `SYSTEM`) then `foo` (to `SECURITY`), then `Bar` (to
+/// `PROGRAM_FILES`). Derived, not real: the folded-equal pair is stored in the order given.
+pub fn posix_image() -> Vec<u8> {
+    let mut v = path_image();
+    let d = p::POSIX;
+    let dir = pdir(&[
+        pentry(d, "Bar", p::PROGRAM_FILES, 1, 0, 0),
+        pentry(d, "Foo", p::SYSTEM, 1, 0, 0),
+        pentry(d, "foo", p::SECURITY, 1, 0, 0),
+    ]);
+    let at = 100 * CLUSTER + usize::try_from(d).unwrap() * 1024;
+    v[at..at + 1024].copy_from_slice(&dir);
     v
 }

@@ -864,16 +864,17 @@ pub fn cases() -> Vec<Case> {
     v
 }
 
-/// `count` list entries of an unwanted type (`$FILE_NAME`), each naming another extension record
-/// (6, 7, ...). Only the count of distinct records matters: nothing wanted, so none is read.
+/// `count` list entries of the wanted stream (the unnamed `$DATA`), each naming another extension
+/// record (100, 101, ...; none exists). The cap is checked from the list alone, before any record
+/// is read, so only the count of distinct records naming the wanted stream matters.
 fn many_extension_records(count: u64) -> Input {
     let mut value = Vec::new();
     for i in 0..count {
         value.extend(common::list_entry(
-            0x30,
-            0,
-            common::fileref(6 + i, 1),
-            1,
+            0x80,
+            2 + i,
+            common::fileref(100 + i, 1),
+            7,
             "",
         ));
     }
@@ -890,7 +891,7 @@ fn many_extension_records(count: u64) -> Input {
 /// The crate caps on what a volume can make the reader hold: the list value, the distinct
 /// extension records and the index root. Each has a control at the cap and a case one past it.
 fn caps_on_lists_and_roots(v: &mut Vec<Case>) {
-    use Expect::{Err as E, Ok as Fine};
+    use Expect::Err as E;
     let cap_list = volume::MAX_LIST_BYTES;
     let sparse_list = |bytes: u64| {
         let clusters = bytes / common::CLUSTER as u64;
@@ -923,13 +924,13 @@ fn caps_on_lists_and_roots(v: &mut Vec<Case>) {
         SMALL,
     ));
     v.push(case(
-        "attribute list: 64 distinct extension records (control: at the cap)",
+        "attribute list: 64 distinct extension records of the wanted stream (at the cap: the first is read and is not in the MFT)",
         many_extension_records(volume::MAX_EXTENSION_RECORDS as u64),
-        Fine,
+        E(Kind::Invalid),
         SMALL,
     ));
     v.push(case(
-        "attribute list: 65 distinct extension records",
+        "attribute list: 65 distinct extension records of the wanted stream",
         many_extension_records(volume::MAX_EXTENSION_RECORDS as u64 + 1),
         E(Kind::Limit),
         SMALL,

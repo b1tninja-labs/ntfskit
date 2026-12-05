@@ -197,6 +197,31 @@ fn win32_name_is_preferred_over_a_dos_name_that_folds_equal() {
 }
 
 #[test]
+fn an_exact_posix_name_wins_among_names_that_differ_only_in_case() {
+    let img = common::posix_image();
+    let v = vol(&img);
+    let up = UpCase::load(&v).unwrap();
+    let d = Directory::open(&v, p::POSIX).unwrap();
+    let target = |name: &str| {
+        path::lookup(&d, &up, &u(name))
+            .unwrap()
+            .unwrap()
+            .reference()
+            .index()
+    };
+    // The descent stops at `Foo` (first folded match in tree order) even for `foo`.
+    let fast = path::lookup_fast(&d, &up, &u("foo")).unwrap().unwrap();
+    assert_eq!(fast.reference().index(), p::SYSTEM);
+    // `lookup` finds each exact name; `FOO` matches neither exactly, so the first in tree order.
+    assert_eq!(target("foo"), p::SECURITY);
+    assert_eq!(target("Foo"), p::SYSTEM);
+    assert_eq!(target("FOO"), p::SYSTEM);
+    assert_eq!(target("bar"), p::PROGRAM_FILES);
+    let scanned = path::lookup_scan(&d, &up, &u("foo")).unwrap().unwrap();
+    assert_eq!(scanned.reference().index(), p::SECURITY);
+}
+
+#[test]
 fn a_name_the_descent_misses_is_found_by_the_scan() {
     let img = common::path_image();
     let v = vol(&img);

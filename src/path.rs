@@ -1,16 +1,19 @@
 //! `$UpCase` case folding and path resolution from the root directory (rows `ntfs.index.lookup`
 //! and `ntfs.path.resolve`).
 //!
-//! # Unverified: the `$UpCase` layout and its use
+//! # The `$UpCase` layout and its use: inferred, then agreed with one real volume
 //!
 //! `docs/sources.md` ("Second reading round", `$UpCase`) records that LIBFSNTFS gives **no layout**
 //! and FLATCAP says only "a 128KB file full of capital letters" with `A` at offset 0x82. The
 //! reading used here is an **inference, not a source statement**: 2-byte little-endian entries
-//! indexed by UTF-16 code unit, 65,536 entries in 128 KiB, each entry the upper-case form. **No
-//! source says how `$I30` applies the table.** [`UpCase::compare`] folds each unit and compares
-//! unit-wise, then by length; the on-disk collation order has **not** been confirmed against a real
-//! volume, so this comparator can disagree with the index order. That is why [`lookup`] falls back
-//! to a scan when the ordered descent ([`lookup_fast`]) misses.
+//! indexed by UTF-16 code unit, 65,536 entries in 128 KiB, each entry the upper-case form.
+//! [`UpCase::compare`] folds each unit and compares unit-wise, then by length. One real Windows
+//! volume (512-byte sectors; `docs/sources.md`, "Real-volume check") agreed: that comparator
+//! reproduced the on-disk order of a 4,352-entry directory. That is one volume, one Windows
+//! version; the comparator can still disagree with the index order elsewhere, which is why
+//! [`lookup`] falls back to a scan when the ordered descent ([`lookup_fast`]) misses. 4Kn sectors,
+//! the VCN unit of index records smaller than a cluster and a resident compressed flag remain
+//! unverified.
 //!
 //! # Choices where the sources are silent
 //!
@@ -21,8 +24,10 @@
 //! - [`lookup`] is the ordered descent, then a full scan when the descent misses **or hits a
 //!   DOS-only entry** (so a Win32 name for the same folded name wins). The scan is linear in the
 //!   directory; the descent is logarithmic when the comparator agrees with the index.
-//! - Among entries whose names fold equal, the first non-DOS entry (namespaces 0, 1, 3 and
-//!   unknown) is preferred; a DOS-only entry (2) is returned only when nothing else matches. A
+//! - Among entries whose names fold equal, a non-DOS entry (namespaces 0, 1, 3 and unknown)
+//!   whose UTF-16 units equal the requested name exactly is preferred (POSIX names can differ
+//!   only in case), else the first non-DOS entry in tree order; a DOS-only entry (2) is returned
+//!   only when nothing else matches. A
 //!   DOS name alone matches a lookup, so `PROGRA~1` resolves to the same record as `Program Files`.
 //! - [`resolve`] returns `Ok(None)` for a missing component ([`Error`] has no not-found kind). A
 //!   component that is a file but is used as a directory is [`Error::Invalid`]
@@ -170,8 +175,9 @@ pub fn lookup_fast<S: ByteSource>(
     directory.lookup_with(name, |a, b| upcase.compare(a, b))
 }
 
-/// Linear scan for `name` with [`UpCase::eq_folded`], preferring a non-DOS entry over a DOS-only
-/// one. Does not depend on the index order.
+/// Linear scan for `name` with [`UpCase::eq_folded`]. Among folded-equal entries a non-DOS entry
+/// whose UTF-16 units equal `name` exactly wins, else the first non-DOS entry in tree order, else
+/// the first DOS-only entry. Does not depend on the index order.
 ///
 /// # Errors
 ///
@@ -182,6 +188,7 @@ pub fn lookup_scan<S: ByteSource>(
     name: &[u16],
 ) -> Result<Option<DirEntry>, Error> {
     let mut dos = None;
+    let mut folded = None;
     let mut units: Vec<u16> = Vec::new();
     for entry in directory.index()?.walk()? {
         let entry = entry?;
@@ -195,16 +202,21 @@ pub fn lookup_scan<S: ByteSource>(
             if dos.is_none() {
                 dos = Some(entry);
             }
-        } else {
+        } else if units == name {
             return Ok(Some(entry));
+        } else if folded.is_none() {
+            folded = Some(entry);
         }
     }
-    Ok(dos)
+    Ok(folded.or(dos))
 }
 
-/// Case-insensitive lookup: the ordered descent, then a scan when it misses or finds a DOS-only
-/// entry. Cost: logarithmic on a hit with a Win32 name, linear in the directory otherwise (every
-/// miss scans). The scan is what makes a wrong comparator harmless.
+/// Case-insensitive lookup: the ordered descent, then a scan when it misses, finds a DOS-only
+/// entry or finds an entry whose name is not exactly `name` (POSIX names can differ only in case,
+/// and the descent returns the first folded match, so an exact sibling may exist). Cost:
+/// logarithmic when the hit is an exact non-DOS match, linear in the directory otherwise (every
+/// miss and every case-different hit scans). The scan is what makes a wrong comparator harmless.
+/// Among folded-equal entries the preference is that of [`lookup_scan`].
 ///
 /// # Errors
 ///
@@ -214,10 +226,12 @@ pub fn lookup<S: ByteSource>(
     upcase: &UpCase,
     name: &[u16],
 ) -> Result<Option<DirEntry>, Error> {
-    if let Some(entry) = lookup_fast(directory, upcase, name)?
-        && entry.file_name()?.namespace != Namespace::Dos
-    {
-        return Ok(Some(entry));
+    if let Some(entry) = lookup_fast(directory, upcase, name)? {
+        let file_name = entry.file_name()?;
+        if file_name.namespace != Namespace::Dos && file_name.name.units().eq(name.iter().copied())
+        {
+            return Ok(Some(entry));
+        }
     }
     lookup_scan(directory, upcase, name)
 }

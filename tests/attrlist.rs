@@ -352,6 +352,35 @@ fn too_many_extension_records_are_refused() {
 }
 
 #[test]
+fn records_of_other_streams_do_not_count_against_the_cap() {
+    // The wanted stream (unnamed $DATA) lives in the base record and one extension record; the
+    // list also names 70 distinct records (none exists) for a named stream and for another type.
+    // Only the records holding the requested stream count, so the request is served.
+    let mut v = ListCfg::default().value();
+    for i in 0..70u64 {
+        v.extend(list_entry(0x80, 0, fileref(100 + i, 1), 9, "other"));
+        v.extend(list_entry(0x30, 0, fileref(200 + i, 1), 3, ""));
+    }
+    let cfg = ListCfg {
+        list_value: Some(v),
+        ..ListCfg::default()
+    };
+    let img = common::list_image(&cfg);
+    let vol = Volume::open(&img[..]).unwrap();
+    let s = vol
+        .stream_of(LIST_BASE, AttrType::Data, "")
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.size(), LIST_STREAM_SIZE as u64);
+    // Asking for the named stream does hit the cap: 70 records name it.
+    assert_eq!(
+        vol.stream_of(LIST_BASE, AttrType::Data, "other")
+            .unwrap_err(),
+        Error::Limit("extension records")
+    );
+}
+
+#[test]
 fn a_stale_sequence_is_refused() {
     let cfg = ListCfg {
         ext_ref_seq: 2,

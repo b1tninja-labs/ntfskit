@@ -5,8 +5,10 @@
 //! it sizes an allocation or a loop, and the crate never writes a volume.
 //!
 //! **No normative specification of the NTFS on-disk format exists.** Every layout here is taken
-//! from the secondary documents recorded in `docs/sources.md` (libfsntfs, Linux-NTFS) and none has
-//! been checked against a real volume yet. Module documentation cites the source and section.
+//! from the secondary documents recorded in `docs/sources.md` (libfsntfs, Linux-NTFS). One real
+//! Windows volume (512-byte sectors) agreed with them (`docs/sources.md`, "Real-volume check");
+//! 4Kn sectors, the VCN unit of index records smaller than a cluster and a resident compressed
+//! flag remain unverified. Module documentation cites the source and section.
 #![no_std]
 
 extern crate alloc;

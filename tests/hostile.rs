@@ -14,7 +14,7 @@ use ntfskit::boot::BOOT_SECTOR_SIZE;
 use ntfskit::dir::Directory;
 use ntfskit::index::{ENTRY_LAST, IndexRecordHeader, IndexRoot, MAX_ENTRIES_PER_NODE};
 use ntfskit::path::{self, UpCase};
-use ntfskit::volume::{Stream, Volume};
+use ntfskit::volume::{MIRROR_RECORDS, MirrorState, Stream, Volume};
 use ntfskit::{ByteSource, Error, lznt1};
 
 fn put16(b: &mut [u8], at: usize, v: u16) {
@@ -68,6 +68,16 @@ struct Tally {
     found: u32,
     /// Paths resolved to a record.
     resolved: u32,
+    /// Reads of the bytes past the first 4,096 of a stream that worked.
+    far_reads: u32,
+    /// `UpCase::load` calls that returned a table.
+    upcases: u32,
+    /// Whether `walk_volume` loads `$UpCase` (128 KiB a run: only the sweeps aimed at it).
+    with_upcase: bool,
+    /// Mirror reports with at least one compared record.
+    mirrors: u32,
+    /// `volume_info` calls that returned.
+    infos: u32,
 }
 
 /// Read `stream` through `source` in a few ways and check that every `Ok` is consistent.
@@ -90,6 +100,39 @@ fn check_stream<S: ByteSource + ?Sized>(stream: &Stream, source: &S, tally: &mut
         );
         assert_eq!(&whole[..half], &a[..]);
         assert_eq!(&whole[half..], &b[..]);
+    }
+    // Bytes past the first 4,096, in unaligned pieces: an Ok read is the same bytes either way.
+    if size > 4096 {
+        let span = usize::try_from((size - 4096).min(16 * 1024)).unwrap();
+        let mut far = vec![0xAAu8; span];
+        if stream.read_at(source, 4096, &mut far).is_ok() {
+            tally.far_reads += 1;
+            let mut pieces = vec![0x55u8; span];
+            let mut at = 4096u64;
+            for piece in pieces.chunks_mut(1000) {
+                let n = piece.len() as u64;
+                assert!(
+                    stream.read_at(source, at, piece).is_ok(),
+                    "a read that worked in one piece failed in several"
+                );
+                at += n;
+            }
+            assert_eq!(far, pieces);
+        }
+    }
+    // The extents of an uncompressed stream tile it without a gap, an overlap or an empty piece,
+    // and the walk is lazy: a hostile run list does not make this loop run away.
+    if let Ok(extents) = stream.extents(0, size) {
+        let mut next = 0u64;
+        for (n, extent) in extents.enumerate() {
+            let Ok(extent) = extent else { break };
+            assert!(extent.len > 0 && extent.offset == next, "{extent:?}");
+            next = next.checked_add(extent.len).unwrap();
+            assert!(next <= size);
+            if n >= 10_000 {
+                break;
+            }
+        }
     }
     // The tail and the middle: Ok or Err, never a panic.
     let mut tail = vec![0u8; usize::try_from(size.min(100)).unwrap()];
@@ -227,14 +270,42 @@ fn walk_volume<S: ByteSource>(vol: &Volume<S>, tally: &mut Tally) {
             }
         }
     }
-    let upcase = UpCase::ascii();
-    for p in PATHS {
-        if let Ok(Some(resolved)) = path::resolve(vol, &upcase, p) {
-            tally.resolved += 1;
-            assert!(resolved.index < mft_records);
-            assert!(resolved.record.in_use());
+    // The mirror report is never an error, never longer than the MFT or the four records the
+    // mirror holds, and `differs` is exactly "some record is `Differs`".
+    let report = vol.mirror_report();
+    assert!(report.states().len() as u64 <= mft_records.min(MIRROR_RECORDS));
+    assert_eq!(
+        report.differs(),
+        report.states().contains(&MirrorState::Differs)
+    );
+    tally.mirrors += u32::from(!report.states().is_empty());
+    // `$VOLUME_INFORMATION`: the three calls agree whatever the record holds.
+    match vol.volume_info() {
+        Ok(info) => {
+            tally.infos += 1;
+            assert_eq!(vol.volume_flags(), Ok(info.flags));
+            assert_eq!(vol.is_dirty(), Ok(info.flags.dirty()));
         }
-        let _ = path::read_file(vol, &upcase, p, 1 << 16);
+        Err(e) => assert_eq!(vol.is_dirty(), Err(e)),
+    }
+    // The table of the volume, when it has one, and the ASCII fallback.
+    let mut tables = vec![UpCase::ascii()];
+    if let Some(table) = tally.with_upcase.then(|| UpCase::load(vol).ok()).flatten() {
+        tally.upcases += 1;
+        for unit in [0u16, 0x41, 0x61, 0xE9, 0x3C3, 0xFFFF] {
+            let _ = table.fold(unit);
+        }
+        tables.push(table);
+    }
+    for upcase in &tables {
+        for p in PATHS {
+            if let Ok(Some(resolved)) = path::resolve(vol, upcase, p) {
+                tally.resolved += 1;
+                assert!(resolved.index < mft_records);
+                assert!(resolved.record.in_use());
+            }
+            let _ = path::read_file(vol, upcase, p, 1 << 16);
+        }
     }
 }
 
@@ -367,6 +438,7 @@ fn damage(img: &[u8], ranges: &[std::ops::Range<usize>], cuts: &[usize], tally: 
 /// and in clusters) and the path image. Each sweep first checks the undamaged image gets through
 /// every call, so a sweep that never reached the calls is a failure and not a pass.
 #[test]
+#[allow(clippy::too_many_lines)]
 fn directory_list_and_path_calls_survive_flips_and_cuts() {
     // The bytes of each record that are flipped: its header, update sequence array, attribute
     // headers and the start of the index root (a full 1,024-byte record per record would take
@@ -453,9 +525,15 @@ fn directory_list_and_path_calls_survive_flips_and_cuts() {
     // Path image: the root, the Windows chain, `Misc` and `scr` (records 5, 23, 24, 25, 26, 20).
     let paths = common::path_image();
     let pmft = 100 * common::CLUSTER;
-    let mut base = Tally::default();
+    let mut base = Tally {
+        with_upcase: true,
+        ..Tally::default()
+    };
     exercise(&paths[..], &mut base);
     assert!(base.resolved >= 3 && base.dirs >= 5, "{base:?}");
+    assert!(base.upcases == 1, "{base:?}");
+    // Record 10 is `$UpCase`: its attribute header and run list are flipped too, and the table's
+    // first bytes (the identity entries of units 0 to 7).
     let ranges: Vec<std::ops::Range<usize>> = [5usize, 24, 25, 26]
         .iter()
         .map(|r| pmft + r * 1024..pmft + r * 1024 + HEAD)
@@ -467,6 +545,110 @@ fn directory_list_and_path_calls_survive_flips_and_cuts() {
     let mut t = Tally::default();
     damage(&paths, &ranges, &cuts, &mut t);
     assert!(t.resolved > 0 && t.dirs > 0, "{t:?}");
+    // `$UpCase` (record 10): its header, update sequence array, `$DATA` header and run list, and
+    // the table's first bytes, with the table loaded each run.
+    let ranges = [
+        pmft + 10 * 1024 + 0x30..pmft + 10 * 1024 + 0x38 + 80,
+        140 * common::CLUSTER..140 * common::CLUSTER + 8,
+    ];
+    let mut t = Tally {
+        with_upcase: true,
+        ..Tally::default()
+    };
+    damage(
+        &paths,
+        &ranges,
+        &[pmft + 10 * 1024, 140 * common::CLUSTER],
+        &mut t,
+    );
+    assert!(t.upcases > t.runs / 4 && t.upcases < t.runs, "{t:?}");
+}
+
+/// The compressed image, the mirror image and the dirty volume image under the same bit flips and
+/// cuts: attribute headers, run lists and unit data of the compressed stream (with reads past its
+/// first 4,096 bytes), the mirror records, and `$VOLUME_INFORMATION`. Each first checks the
+/// undamaged image gets through.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn compressed_mirror_and_volume_images_survive_flips_and_cuts() {
+    const HEAD: usize = 160;
+    let mft = common::MFT_LCN * common::CLUSTER;
+    let c = common::CLUSTER;
+
+    // Compressed stream: record 4 (header and runs), unit 0 (an LZNT1 chunk), unit 1 (stored
+    // clusters) and unit 3 (a stored-flag chunk).
+    let img = volimg::compressed_image(&volimg::CompCfg::default());
+    let mut base = Tally::default();
+    exercise(&img[..], &mut base);
+    assert!(base.far_reads >= 1 && base.of_streams >= 1, "{base:?}");
+    let vol = Volume::open(&img[..]).unwrap();
+    let stream = vol
+        .stream_of(volimg::COMPRESSED_RECORD, AttrType::Data, "")
+        .unwrap()
+        .unwrap();
+    let mut got = vec![0u8; 4 * volimg::UNIT_BYTES];
+    stream.read_at(&img[..], 0, &mut got).unwrap();
+    assert_eq!(got, volimg::expected_compressed(&img));
+    let ranges = vec![
+        mft + 4 * 1024..mft + 4 * 1024 + HEAD,
+        60 * c..60 * c + 64,
+        70 * c..70 * c + 16,
+        80 * c..80 * c + 16,
+    ];
+    let cuts = [
+        mft + 4 * 1024,
+        60 * c,
+        61 * c,
+        70 * c,
+        72 * c,
+        80 * c,
+        81 * c,
+    ];
+    let mut t = Tally::default();
+    damage(&img, &ranges, &cuts, &mut t);
+    assert!(t.far_reads > t.runs / 4 && t.of_streams > t.runs, "{t:?}");
+    // Sizes that do not match the runs: refused or read without a panic.
+    for (last_vcn, size) in [(15u64, 1u64 << 40), (1 << 20, 16384), (15, 1)] {
+        let cfg = volimg::CompCfg {
+            last_vcn,
+            allocated: 16384,
+            real: size,
+            initialized: size.min(16384),
+            ..volimg::CompCfg::default()
+        };
+        exercise(&volimg::compressed_image(&cfg)[..], &mut Tally::default());
+    }
+
+    // Mirror: the four mirror records and the MFT's own record 1.
+    let img = volimg::mirror_image();
+    let mut base = Tally::default();
+    exercise(&img[..], &mut base);
+    assert!(base.mirrors == 1, "{base:?}");
+    let mirror = volimg::MIRROR_LCN * c;
+    let mut ranges: Vec<std::ops::Range<usize>> = (0..4)
+        .map(|r| mirror + r * 1024..mirror + r * 1024 + 64)
+        .collect();
+    ranges.push(mft + 1024..mft + 1024 + 64);
+    let cuts = [mirror, mirror + 1024, mirror + 2 * 1024, mirror + 3 * 1024];
+    let mut t = Tally::default();
+    damage(&img, &ranges, &cuts, &mut t);
+    assert!(t.mirrors > t.runs / 2, "{t:?}");
+
+    // `$Volume`: the dirty image's record 3 (header, update sequence array, the attribute).
+    let img = volimg::image_with_volume_record(&[common::resident(
+        0x70,
+        "",
+        &volimg::volume_information(3, 1, 0x4001),
+    )]);
+    let mut base = Tally::default();
+    exercise(&img[..], &mut base);
+    assert!(base.infos == 1, "{base:?}");
+    let cuts = [mft + 3 * 1024, mft + 3 * 1024 + 0x38, mft + 4 * 1024];
+    let mut t = Tally::default();
+    let record = mft + 3 * 1024;
+    let ranges: Vec<std::ops::Range<usize>> = (0..1).map(|_| record..record + HEAD).collect();
+    damage(&img, &ranges, &cuts, &mut t);
+    assert!(t.infos > 0 && t.infos < t.runs, "{t:?}");
 }
 
 /// An index entry: reference, key, flags, optional sub-node VCN.
@@ -680,6 +862,82 @@ fn core_has_no_io_and_no_unsafe() {
     )
     .unwrap();
     assert!(lib.contains("#![no_std]"));
+
+    // No dependency of any kind: the manifest has no dependency table with an entry, and the
+    // lock file lists the crate alone.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert_eq!(dependency_entries(&manifest), Vec::<String>::new());
+    let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    assert_eq!(lock_packages(&lock), ["ntfskit"]);
+}
+
+/// The lines of every dependency table in a manifest (`[dependencies]`, `[dev-dependencies]`,
+/// `[build-dependencies]`, their `target.*` forms and `[dependencies.name]` sub-tables): a
+/// `[dependencies.name]` header is itself an entry, so is any key line under a plain table.
+fn dependency_entries(manifest: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut in_table = false;
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[') {
+            let name = header.trim_start_matches('[').trim_end_matches(']').trim();
+            let in_sub_table = name.contains("dependencies.");
+            in_table = name.ends_with("dependencies");
+            if in_sub_table {
+                entries.push(line.to_string());
+            }
+        } else if in_table {
+            entries.push(line.to_string());
+        }
+    }
+    entries
+}
+
+/// The package names a `Cargo.lock` lists.
+fn lock_packages(lock: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut packages = 0;
+    for line in lock.lines().map(str::trim) {
+        if line == "[[package]]" {
+            packages += 1;
+        } else if let Some(name) = line.strip_prefix("name = ") {
+            names.push(name.trim_matches('"').to_string());
+        }
+    }
+    assert_eq!(packages, names.len(), "a package without a name line");
+    names
+}
+
+#[test]
+fn the_dependency_check_sees_a_dependency() {
+    // The checks above are only worth anything if they can fail.
+    let plain = "[package]\nname = \"x\"\n\n[lints.rust]\nunsafe_code = \"forbid\"\n";
+    assert_eq!(dependency_entries(plain), Vec::<String>::new());
+    for bad in [
+        "[dependencies]\nserde = \"1\"\n",
+        "[dev-dependencies]\nfoo = { path = \"../foo\" }\n",
+        "[build-dependencies]\ncc = \"1\"\n",
+        "[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n",
+        "[dependencies.serde]\nversion = \"1\"\n",
+    ] {
+        assert!(
+            !dependency_entries(&format!("{plain}{bad}")).is_empty(),
+            "{bad}"
+        );
+    }
+    // An empty table, a comment and a later unrelated table are fine.
+    assert_eq!(
+        dependency_entries("[dependencies]\n# none\n\n[lints.rust]\na = 1\n"),
+        Vec::<String>::new()
+    );
+    let lock = "version = 4\n\n[[package]]\nname = \"ntfskit\"\nversion = \"0.1.0\"\n";
+    assert_eq!(lock_packages(lock), ["ntfskit"]);
+    let two = format!("{lock}\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n");
+    assert_eq!(lock_packages(&two), ["ntfskit", "serde"]);
 }
 
 #[test]

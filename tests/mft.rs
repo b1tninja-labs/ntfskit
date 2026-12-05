@@ -81,7 +81,8 @@ fn mirror_differs_is_reported_not_fatal() {
     img[at..at + 4096].fill(0);
     let vol = Volume::open(&img[..]).unwrap();
     let report = vol.mirror_report();
-    assert!(report.differs());
+    // Unreadable is reported per record but is not a difference.
+    assert!(!report.differs());
     assert!(
         report
             .states()
@@ -93,7 +94,35 @@ fn mirror_differs_is_reported_not_fatal() {
     let mut img = volimg::mirror_image();
     img[56..64].copy_from_slice(&126u64.to_le_bytes());
     let vol = Volume::open(&img[..]).unwrap();
-    assert!(vol.mirror_report().differs());
+    let report = vol.mirror_report();
+    assert!(!report.differs());
+    assert!(
+        report
+            .states()
+            .iter()
+            .any(|s| matches!(s, MirrorState::MirrorUnreadable(_)))
+    );
+
+    // Unreadable records next to a real difference: still a difference.
+    let mut img = volimg::mirror_image();
+    let at = volimg::MIRROR_LCN * common::CLUSTER + 1024;
+    let text = img[at..at + 1024]
+        .windows(10)
+        .position(|w| w == b"hello hive")
+        .unwrap();
+    img[at + text + 9] = b'X';
+    img[at + 1024..at + 3072].fill(0);
+    let report = Volume::open(&img[..]).unwrap().mirror_report();
+    assert!(matches!(
+        report.states(),
+        [
+            MirrorState::Same,
+            MirrorState::Differs,
+            MirrorState::MirrorUnreadable(_),
+            MirrorState::MirrorUnreadable(_)
+        ]
+    ));
+    assert!(report.differs());
 }
 
 #[test]
