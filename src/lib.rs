@@ -12,7 +12,9 @@
 extern crate alloc;
 
 pub mod attr;
+pub mod attrlist;
 pub mod boot;
+pub mod dir;
 pub mod filename;
 pub mod fixup;
 pub mod index;
