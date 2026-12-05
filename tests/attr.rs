@@ -4,8 +4,7 @@
 //! `docs/sources.md` (the attribute header, the type codes and `$FILE_NAME`), not taken from a real
 //! volume. Passing proves the code agrees with those documents, not with Windows.
 //!
-//! `attr::short_and_long_forms_are_read` stays ignored: `docs/sources.md` records no
-//! `$STANDARD_INFORMATION` layout (offsets, sizes, the 48-byte base form), so none was built.
+//! The `$STANDARD_INFORMATION` layout is FLATCAP's alone ("Build notes" in `docs/sources.md`).
 
 use ntfskit::Error;
 use ntfskit::attr::{AttrType, Attribute, Form, MAX_ATTRIBUTES, walk};
@@ -586,5 +585,37 @@ fn unpaired_surrogate_is_kept() {
 }
 
 #[test]
-#[ignore = "ntfs.attr.stdinfo: docs/sources.md records no $STANDARD_INFORMATION layout; not built"]
-fn short_and_long_forms_are_read() {}
+fn short_and_long_forms_are_read() {
+    use ntfskit::attr::StandardInformation;
+    // Derived from the FLATCAP layout in docs/sources.md "Build notes".
+    let mut v = vec![0u8; 72];
+    for (i, off) in [0usize, 8, 16, 24].iter().enumerate() {
+        v[*off..*off + 8].copy_from_slice(&(0x1000 + i as u64).to_le_bytes());
+    }
+    v[0x20..0x24].copy_from_slice(&0x26u32.to_le_bytes());
+    v[0x24..0x28].copy_from_slice(&3u32.to_le_bytes());
+    v[0x28..0x2C].copy_from_slice(&4u32.to_le_bytes());
+    v[0x2C..0x30].copy_from_slice(&5u32.to_le_bytes());
+    v[0x30..0x34].copy_from_slice(&6u32.to_le_bytes());
+    v[0x34..0x38].copy_from_slice(&7u32.to_le_bytes());
+    v[0x38..0x40].copy_from_slice(&8u64.to_le_bytes());
+    v[0x40..0x48].copy_from_slice(&9u64.to_le_bytes());
+    let long = StandardInformation::parse(&v).unwrap();
+    assert_eq!(
+        (long.created, long.altered, long.mft_changed, long.accessed),
+        (0x1000, 0x1001, 0x1002, 0x1003)
+    );
+    assert_eq!(
+        (long.flags, long.max_versions, long.version, long.class_id),
+        (0x26, 3, 4, 5)
+    );
+    let ext = long.ext.unwrap();
+    assert_eq!(
+        (ext.owner_id, ext.security_id, ext.quota_charged, ext.usn),
+        (6, 7, 8, 9)
+    );
+    let short = StandardInformation::parse(&v[..48]).unwrap();
+    assert_eq!(short.class_id, 5);
+    assert!(short.ext.is_none());
+    assert_eq!(StandardInformation::parse(&v[..47]), Err(Error::Truncated));
+}

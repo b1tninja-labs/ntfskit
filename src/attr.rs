@@ -552,3 +552,80 @@ fn parse_nonresident(raw: &[u8]) -> Result<Form<'_>, Error> {
         total_allocated,
     })
 }
+
+/// Size of the base form of `$STANDARD_INFORMATION` (FLATCAP `standard_information.html`: minimum 48).
+pub const STANDARD_INFORMATION_BASE_SIZE: usize = 48;
+
+/// Size of the long form, which adds the owner, security, quota and USN fields (FLATCAP: maximum 72).
+pub const STANDARD_INFORMATION_LONG_SIZE: usize = 72;
+
+/// The 2K-era fields of the long form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandardInformationExt {
+    /// Owner id (offset 0x30).
+    pub owner_id: u32,
+    /// Security id (offset 0x34).
+    pub security_id: u32,
+    /// Quota charged (offset 0x38).
+    pub quota_charged: u64,
+    /// Update sequence number (offset 0x40).
+    pub usn: u64,
+}
+
+/// `$STANDARD_INFORMATION`, from the layout under "Build notes" in `docs/sources.md` (FLATCAP only;
+/// unverified against a real volume). Timestamps and flags are raw: converting a time is the caller's.
+///
+/// A value of at least 48 bytes is accepted; the extension is present only when the value holds the
+/// whole 72-byte long form (a length between the two is read as the base form, a choice).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandardInformation {
+    /// Creation time (offset 0x00), raw.
+    pub created: u64,
+    /// Last data change (offset 0x08), raw.
+    pub altered: u64,
+    /// MFT record change (offset 0x10), raw.
+    pub mft_changed: u64,
+    /// Last access (offset 0x18), raw.
+    pub accessed: u64,
+    /// DOS file permissions (offset 0x20), raw bits.
+    pub flags: u32,
+    /// Maximum number of versions (offset 0x24).
+    pub max_versions: u32,
+    /// Version number (offset 0x28).
+    pub version: u32,
+    /// Class id (offset 0x2C).
+    pub class_id: u32,
+    /// The long-form fields, when the value is long enough.
+    pub ext: Option<StandardInformationExt>,
+}
+
+impl StandardInformation {
+    /// Parse a resident `$STANDARD_INFORMATION` value.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Truncated`] when the value is shorter than 48 bytes.
+    pub fn parse(value: &[u8]) -> Result<Self, Error> {
+        let ext = if value.len() >= STANDARD_INFORMATION_LONG_SIZE {
+            Some(StandardInformationExt {
+                owner_id: u32_at(value, 0x30)?,
+                security_id: u32_at(value, 0x34)?,
+                quota_charged: u64_at(value, 0x38)?,
+                usn: u64_at(value, 0x40)?,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            created: u64_at(value, 0x00)?,
+            altered: u64_at(value, 0x08)?,
+            mft_changed: u64_at(value, 0x10)?,
+            accessed: u64_at(value, 0x18)?,
+            flags: u32_at(value, 0x20)?,
+            max_versions: u32_at(value, 0x24)?,
+            version: u32_at(value, 0x28)?,
+            class_id: u32_at(value, 0x2C)?,
+            ext,
+        })
+    }
+}

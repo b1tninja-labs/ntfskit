@@ -3,8 +3,9 @@
 `ntfskit` is a Rust crate (edition 2024, MSRV 1.85): a planned read-only, sans-I/O NTFS volume reader, built so a consumer can
 read a registry hive from a Windows VM image (`vhdkit` -> `diskkit` -> `ntfskit` -> file bytes -> `winhive`). The stack
 layout and owner decisions are in `D:\code\diskkit\PLAN.md`. Read `docs/layout.md` before adding modules,
-`docs/sources.md` for what the specification spine is (and is not) and `ROADMAP.md` for the obligation matrix. Only M0
-(documents) is done: there is no parser code yet.
+`docs/sources.md` for what the specification spine is (and is not) and `ROADMAP.md` for the obligation matrix. M0 (documents) is done and
+the parsers for M1 to M3 exist (boot, record, fix-ups, attributes, runs, index nodes, LZNT1, `volume`), built from the secondary
+sources with derived vectors only; no real volume has been read, and `ROADMAP.md` says which rows are `[ok]` and which are open.
 
 ## Commands
 

@@ -21,6 +21,7 @@ pub mod lznt1;
 pub mod record;
 pub mod runs;
 pub mod source;
+pub mod volume;
 
 mod error;
 

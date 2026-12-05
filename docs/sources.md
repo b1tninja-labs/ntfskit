@@ -218,3 +218,77 @@ Everything in the "secondary documents" section. Two things would raise confiden
 the layouts (the owner can supply one, or a Windows image made with Hyper-V `New-VHD` and formatted from a Windows
 host; none was read in this session), and a deliberate read of one implementation to settle each conflict above.
 Names: `ntfskit` is free per `D:\code\diskkit\PLAN.md` (checked 2026-12-04); trademarks were not checked.
+
+## Build notes (2026-12-04): choices made while building, and one layout added
+
+Everything below is **unverified against a real volume**. The vectors in the tests are hand-built from the layouts above
+(`tests/common/mod.rs` builds a small NTFS-shaped image, derived, not real).
+
+### `$STANDARD_INFORMATION` (FLATCAP `attributes/standard_information.html`, read in full on 2026-12-04)
+
+Resident; minimum size 48, maximum 72 (FC). 0x00 creation time (8), 0x08 altered (8), 0x10 MFT changed (8), 0x18 read (8),
+0x20 DOS file permissions (4), 0x24 maximum number of versions (4), 0x28 version number (4), 0x2C class id (4), then the
+2K-era fields: 0x30 owner id (4), 0x34 security id (4), 0x38 quota charged (8), 0x40 update sequence number (8). FC notes
+that a volume upgraded from v1.2 to v3.0 keeps the older, shorter length until the attribute is accessed, and asks
+whether the version fields and class id are ever used. LIBFSNTFS 6.2 (verbatim part) agrees on the first two timestamps
+only; the rest of its table was not read verbatim. The 48-byte and 72-byte sizes are FC alone.
+
+### Boot sector (`boot.rs`)
+
+Only the low byte at 64 and 68 is read (LF says one byte, FC four). Record size must be a power of two from 512 bytes to
+64 KiB (the cap is the crate's). MFT and mirror cluster numbers must be non-zero and leave room for one record inside
+`total_sectors`. Sectors per cluster must be a power of two from 1 to 128; bytes per sector a power of two from 256 to
+4,096. The OEM id `"NTFS    "` and `0x55 0xAA` are required; the jump bytes, media descriptor and the zero-or-unused BPB
+fields are ignored. `total_sectors` excludes the backup boot sector, so the source may be longer than the volume.
+
+### Data runs (`runs.rs`)
+
+A list that ends at a run boundary without 0x00 is accepted; a list cut inside a run is `Truncated`; bytes after 0x00 are
+ignored. A field width over 8, a length width of 0 and a length of 0 are `Invalid`. The whole run (LCN + length) must lie
+within the volume's cluster count. A sparse run leaves the running LCN unchanged. A negative or overflowing LCN is
+`Corrupt`. Overlapping runs are not detected. At most 65,536 runs per stream (`volume::MAX_RUNS`).
+
+### File record and fix-ups (`record.rs`, `fixup.rs`)
+
+The fix-up block size is a caller parameter (512 by default). The count must equal `record_len / block_size + 1` exactly:
+LF's "more values than sectors" is not accepted because no source says what the extras mean. The array must start at or
+after offset 8, lie inside the record and not overlap a protected tail. All tails are verified before any original is
+restored, and fix-ups are applied to a copy held by `FileRecord`. `FILE` is accepted, `BAAD` is `Corrupt`, anything else
+`Invalid`. Bytes allocated must equal the record length and bytes in use must not exceed it. The first attribute offset
+must be at least 42 (the end of the documented header), a multiple of 8 (a choice) and below bytes in use. Flags 0x04 and
+0x08 are exposed as raw bits only. The 128-bit file ID form requires its high 64 bits to be zero (MS-FSCC 2.1.10, normative).
+
+### Attributes (`attr.rs`, `filename.rs`)
+
+A framing error (length 0, not a multiple of 8, under 16, past the region, header not fitting, no 0xFFFFFFFF marker, more
+than 1,024 attributes) is yielded once and ends the walk. The name offset must be at least 24 (resident) or 64
+(non-resident), the resident value offset at least 24, the run list offset in 64..=length. The compression flag is bit
+0x0001 only (LIBFSNTFS's 0x00ff mask is not used). Total allocated size is read at offset 64 only when the compression
+unit is non-zero and the attribute is at least 72 bytes. `allocated >= clusters * cluster_size` is checked only for the
+extent with first VCN 0, equality not demanded. A `$FILE_NAME` namespace outside 0 to 3 and a zero-length name are carried,
+not refused; names are UTF-16 code units, unpaired surrogates carried.
+
+### Index structures (`index.rs`)
+
+The full 4-byte word is read for node flags and entry flags and only the documented low bits are used (node 0x1; entry
+0x1 sub-node, 0x2 last); clusters-per-record is the low byte. Node-header offsets are taken as relative to the start of
+the node header (the LIBFSNTFS reading; unconfirmed); the node header sits at byte 16 of the root value and byte 24 of an
+INDX record. The last entry carries no key whatever its key-length says. At most 8,192 entries per node.
+
+### LZNT1 (`lznt1.rs`): the one normative part
+
+[MS-XCA] 2.5 was read. 2.5.1.2: the 16-bit chunk header (0x0000 is End_of_buffer; bit 15 compressed; bits 14 to 12 the
+signature, which MUST be 3; bits 11 to 0 the size minus 3 with the header counted); 2.5.1.3: flag byte read low bit first, a
+set bit is a 2-byte word; 2.5.1.4: displacement and length split by M, with U the bytes already written in the current
+chunk; the stored displacement is plus 1 and the stored length plus 3; 2.5.3: chunks are 4,096 bytes of output, copies
+run forward byte by byte, flag bits past the chunk end are ignored; 3.3: a 59-byte vector expanding to 142 bytes, used
+verbatim in `tests/lznt1.rs`. The spec states nothing about malformed input; the error mapping (`Truncated`, `Corrupt`,
+`Limit`) and the zero-padding of a short unit in `decompress_unit` (NTFS policy, secondary) are the crate's. How NTFS
+arranges compression units on disk remains secondary and unbuilt.
+
+### Volume and streams (`volume.rs`)
+
+Record 0 is found from the boot sector; its unnamed `$DATA` runs describe the MFT. A record that carries an
+`$ATTRIBUTE_LIST` is `Unsupported` (extension records are not followed). Fix-ups use the 512-byte stride whatever the
+sector size. A continuation extent, a compressed stream and an encrypted stream are `Unsupported`. Bytes in sparse runs
+and at or past the initialized size read as zeros; a read past the real size is an error.
