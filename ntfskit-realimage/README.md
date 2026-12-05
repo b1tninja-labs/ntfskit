@@ -13,7 +13,7 @@ facts it observed are recorded in `docs/sources.md` ("Real-volume check").
 Whole-volume sweep (directories, streams, paths): reads every in-use directory, a sample of at least 20,000 files
 (`NTFSKIT_SWEEP_STRIDE=1` reads all of them) and resolves 2,000 paths. About half a minute in debug; release is faster:
 
-    $env:NTFSKIT_REAL_IMAGE = "D:\path	o\windows.vhdx"
+    $env:NTFSKIT_REAL_IMAGE = "D:\path\to\windows.vhdx"
     cargo test --release --manifest-path ntfskit-realimage/Cargo.toml --test sweep -- --nocapture --test-threads=1
 
 Its prints are counts, error classes, record numbers and sizes. The paths `../../vhdkit` and `../../diskkit` must resolve
