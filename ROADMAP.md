@@ -80,3 +80,4 @@ its M5 (hive from a real image) is `ntfs.consumer`.
 - D4. Encrypted (EFS) content, reparse points, `$LogFile` replay, `$Secure` and alternate-stream semantics are non-goals
   unless the owner says otherwise; they are refused or reported, never guessed.
 - D5. Registration in `projecthub` and `PORTFOLIO.md` is the coordinator's step, not done here.
+- D6. Publishing: preparation is in `docs/publishing.md` and `.github/workflows/release.yml` (nothing run, `publish = false` kept, no tag pushed). The first-publish API token, the crates.io Trusted Publisher entry and the GitHub environment `release` are the owner's steps.

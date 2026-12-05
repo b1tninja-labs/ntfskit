@@ -1,0 +1,49 @@
+name: release
+# Publishes to crates.io with Trusted Publishing (OIDC): no API token is stored in this repository.
+# It runs only when a version tag is pushed, and only after the same checks as `ci` pass.
+# See docs/publishing.md for the one-time setup on crates.io and GitHub. While `publish = false` is set in
+# Cargo.toml the last step refuses to publish, which is the intended safety.
+#
+# Only the root crate `ntfskit` is ever published from here. `ntfskit-allocprobe` contains `unsafe` (a counting
+# allocator) and stays `publish = false` permanently; `ntfskit-realimage` is a test harness with sibling path
+# dependencies and also never ships. `ntfskit-cli` is a later decision (docs/publishing.md); if it is ever published,
+# add a second `cargo publish -p ntfskit-cli` step AFTER `ntfskit`, and only once its path dependencies are version
+# dependencies on published crates.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+      - name: The tag names the crate version
+        run: |
+          version="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          test "refs/tags/v${version}" = "${GITHUB_REF}"
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo package --list -p ntfskit
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - run: cargo publish -p ntfskit
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
