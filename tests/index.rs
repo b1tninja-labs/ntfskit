@@ -14,6 +14,7 @@ use ntfskit::index::{
     Collation, ENTRY_LAST, ENTRY_SUB_NODE, IndexRecordHeader, IndexRoot, MAX_ENTRIES_PER_NODE,
     NodeHeader,
 };
+use ntfskit::path::{self, UpCase};
 use ntfskit::volume::Volume;
 
 fn put16(b: &mut [u8], at: usize, v: u16) {
@@ -661,22 +662,98 @@ fn binary_descent_can_miss() {
     assert_eq!(d.lookup(&units("ZED")).unwrap(), None);
 }
 
-#[test]
-#[ignore = "ntfs.index.lookup: needs $UpCase, whose layout is not recorded"]
-fn case_insensitive_match_uses_upcase() {}
+fn units_of(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+/// `$UpCase` as read from the derived image (the table layout is an inference, see `path`).
+fn up(v: &Volume<&[u8]>) -> UpCase {
+    UpCase::load(v).unwrap()
+}
 
 #[test]
-#[ignore = "ntfs.path.resolve: not built (M4)"]
-fn resolves_windows_system32_config_system() {}
+fn case_insensitive_match_uses_upcase() {
+    let img = common::path_image();
+    let v = vol(&img);
+    let upcase = up(&v);
+    let d = Directory::open(&v, common::p::CONFIG).unwrap();
+    // Exact lookup is case-sensitive; the folded descent and the folded scan are not.
+    assert_eq!(d.lookup(&units_of("system")).unwrap(), None);
+    let fast = path::lookup_fast(&d, &upcase, &units_of("system"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(fast.reference().index(), common::p::SYSTEM);
+    let scan = path::lookup_scan(&d, &upcase, &units_of("sYsTeM"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        scan,
+        path::lookup(&d, &upcase, &units_of("SYSTEM"))
+            .unwrap()
+            .unwrap()
+    );
+    // Without the table the identity fold does not match.
+    assert_eq!(
+        path::lookup(&d, &UpCase::identity(), &units_of("system")).unwrap(),
+        None
+    );
+}
 
 #[test]
-#[ignore = "ntfs.path.resolve: not built (M4)"]
-fn missing_component_is_not_found() {}
+fn resolves_windows_system32_config_system() {
+    let img = common::path_image();
+    let v = vol(&img);
+    let upcase = up(&v);
+    let r = path::resolve(&v, &upcase, r"\windows\SYSTEM32/Config\system")
+        .unwrap()
+        .unwrap();
+    assert_eq!(r.index, common::p::SYSTEM);
+    let data = path::read_file(&v, &upcase, "Windows/System32/config/SYSTEM", 1 << 20)
+        .unwrap()
+        .unwrap();
+    assert_eq!(data, common::SYSTEM_DATA);
+}
 
 #[test]
-#[ignore = "ntfs.path.resolve: not built (M4)"]
-fn reparse_point_is_refused() {}
+fn missing_component_is_not_found() {
+    let img = common::path_image();
+    let v = vol(&img);
+    let upcase = up(&v);
+    assert_eq!(
+        path::resolve(&v, &upcase, r"Windows\Nope\config").unwrap(),
+        None
+    );
+    assert_eq!(path::resolve(&v, &upcase, "Nope").unwrap(), None);
+    assert_eq!(
+        path::read_file(&v, &upcase, "Windows/Nope", 10).unwrap(),
+        None
+    );
+}
 
 #[test]
-#[ignore = "ntfs.path.resolve: not built (M4)"]
-fn depth_cap() {}
+fn reparse_point_is_refused() {
+    let img = common::path_image();
+    let v = vol(&img);
+    let upcase = up(&v);
+    // The flag in the directory entry.
+    let flagged = path::resolve(&v, &upcase, "Misc/Linka").unwrap_err();
+    assert_eq!(flagged, Error::Unsupported("reparse point"));
+    // The attribute on the record.
+    let attr = path::resolve(&v, &upcase, r"Misc\Linkb\x").unwrap_err();
+    assert_eq!(attr, Error::Unsupported("reparse point"));
+}
+
+#[test]
+fn depth_cap() {
+    let img = common::path_image();
+    let v = vol(&img);
+    let upcase = up(&v);
+    let at_cap = "Loop/".repeat(path::MAX_DEPTH);
+    let r = path::resolve(&v, &upcase, &at_cap).unwrap().unwrap();
+    assert_eq!(r.index, common::p::LOOP);
+    let over = "Loop/".repeat(path::MAX_DEPTH + 1);
+    assert_eq!(
+        path::resolve(&v, &upcase, &over),
+        Err(Error::Limit("path depth"))
+    );
+}

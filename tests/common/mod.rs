@@ -10,6 +10,10 @@
 //! at 20, initialized size 3,500), record 3 a resident stream named `ads`.
 #![allow(dead_code)]
 
+mod pathimg;
+#[allow(unused_imports)]
+pub use pathimg::*;
+
 pub const CLUSTER: usize = 1024;
 pub const MFT_LCN: usize = 4;
 pub const DATA_LCN: usize = 16;
