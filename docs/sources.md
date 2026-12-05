@@ -466,3 +466,21 @@ Same image, read only through `ntfskit-realimage/tests/sweep.rs` (`sweep_a_direc
   was returned for any of them.
 - **Paths.** 2,000 deterministic paths built from `$FILE_NAME` parents (Win32 or Win32AndDos names) resolve to the same
   record; no hard-link sibling, miss or mismatch.
+
+### Review fixes, second round (2026-12-05)
+
+Choices, all unverified on a real volume unless stated:
+
+- The attribute-list extension-record cap (64) counts only the extension records named by list entries for the requested
+  type and name, so a small stream is served from a file with many records for other streams; a stream that itself spans
+  more than 64 extension records is `Limit`.
+- Path lookup is case-insensitive, but among folded-equal non-DOS entries (POSIX names can differ only in case) an entry
+  whose UTF-16 units equal the requested name exactly wins, else the first in tree order; this costs a linear scan on
+  every case-different hit. Derived test only; not observed on the real volume.
+- `MirrorReport::differs()` is true only when a record pair parsed and differed; a missing or too-small mirror shows only
+  in `states()`. The comparison includes the LSN and slack bytes.
+- Stream-name matching in `stream_of` is case-sensitive; NTFS is believed to compare names case-insensitively
+  (unverified, no `$UpCase` is consulted there).
+- The hostile sweeps now also cover compressed streams, reads past 4,096 bytes with extent tiling, `UpCase::load`,
+  `mirror_report`, `volume_info`, and the manifest (no dependencies) and lock file are checked.
+
