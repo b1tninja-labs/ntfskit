@@ -1,0 +1,35 @@
+[package]
+name = "ntfskit-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Command-line front end of ntfskit: info, ls and cat on one NTFS volume image, read-only."
+license = "Apache-2.0"
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "ntfskit"
+path = "src/main.rs"
+
+# Its own workspace root, so the root crate stays I/O-free and its gates never build this one.
+[workspace]
+
+[dependencies]
+ntfskit = { path = ".." }
+# Only with `--features image`; these are sibling checkouts of the ntfskit repository.
+vhdkit = { path = "../../vhdkit", optional = true }
+diskkit = { path = "../../diskkit", optional = true }
+
+[features]
+default = []
+# `--vhdx FILE` and `--partition N`: a GPT partition of a VHDX (needs ../../vhdkit and ../../diskkit).
+image = ["dep:vhdkit", "dep:diskkit"]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
