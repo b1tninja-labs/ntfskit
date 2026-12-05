@@ -13,8 +13,6 @@ categories = ["command-line-utilities", "filesystem"]
 include = [
     "src/**", "tests/**", "README.md", "LICENSE", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml",
 ]
-# Keep private: publishing is the owner's decision (docs/publishing.md in the repository root).
-publish = false
 
 [[bin]]
 name = "ntfskit"
