@@ -39,9 +39,12 @@
 //! - **The VCN unit is unverified.** `docs/sources.md` records only that an entry stores a
 //!   "sub-node VCN" and a record stores its "VCN"; it does not say what a VCN counts. The widely
 //!   described rule (ntfs-3g and others, not a source recorded here) is: the unit is the cluster
-//!   when the index record size is at least the cluster size, and the 512-byte sector otherwise.
-//!   [`vcn_unit`] implements that rule and [`Directory`] uses it; [`DirIndex::new`] takes the unit
-//!   as a parameter so the rule can be replaced when a real volume settles it.
+//!   when the index record size is at least the cluster size, and a fixed 512 bytes otherwise.
+//!   **That rule is unverified: no recorded source says it.** [`Directory`] applies it with the
+//!   512-byte value ([`fixup::DEFAULT_BLOCK_SIZE`]), not the volume's bytes per sector (on a 4Kn
+//!   volume the two differ, and nothing recorded says the sector size is the unit);
+//!   [`vcn_unit`] takes the small-record unit as a parameter, and [`DirIndex::new`] takes the unit
+//!   itself, so the rule can be replaced when a real volume settles it.
 //! - A node's branch flag is **not** cross-checked against its entries (whether a leaf may carry a
 //!   sub-node VCN is marked unverified in `docs/sources.md`); the entries' own flags decide.
 //! - The record the VCN names must lie wholly inside the allocation stream, and its header VCN must
@@ -78,8 +81,9 @@ pub const MAX_ROOT_SIZE: u64 = 1 << 16;
 /// The name of the directory index streams: `$I30`.
 pub const INDEX_NAME: &str = "$I30";
 
-/// The unit of a VCN: the cluster size when the index record is at least a cluster, otherwise the
-/// sector size. **Unverified** (see the module documentation).
+/// The unit of a VCN: the cluster size when the index record is at least a cluster, otherwise
+/// `sector_size`. [`Directory::open`] passes 512 ([`fixup::DEFAULT_BLOCK_SIZE`]) there, whatever
+/// the volume's bytes per sector. **Unverified** (see the module documentation).
 #[must_use]
 pub const fn vcn_unit(index_record_size: u32, cluster_size: u32, sector_size: u32) -> u64 {
     if index_record_size >= cluster_size {
@@ -478,7 +482,7 @@ impl<'v, S: ByteSource> Directory<'v, S> {
         let unit = vcn_unit(
             IndexRoot::parse(&root)?.index_record_size,
             boot.cluster_size(),
-            u32::from(boot.bytes_per_sector()),
+            u32::try_from(fixup::DEFAULT_BLOCK_SIZE).unwrap_or(u32::MAX),
         );
         let directory = Self {
             root,

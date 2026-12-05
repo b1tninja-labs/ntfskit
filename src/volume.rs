@@ -62,7 +62,7 @@ use crate::boot::BootSector;
 use crate::fixup;
 use crate::le::{u8_at, u16_at};
 use crate::lznt1;
-use crate::record::FileRecord;
+use crate::record::{FileRecord, FileReference};
 use crate::runs::{self, Limits, Run};
 use crate::source::ByteSource;
 
@@ -609,13 +609,17 @@ impl<S: ByteSource> Volume<S> {
     /// # Errors
     ///
     /// Attribute and stream errors; [`Error::Unsupported`] when the record has an
-    /// `$ATTRIBUTE_LIST` (use [`stream_of`](Self::stream_of), which knows the record's index).
+    /// `$ATTRIBUTE_LIST` (use [`stream_of`](Self::stream_of), which knows the record's index);
+    /// [`Error::Invalid`] when the record is not in use.
     pub fn stream(
         &self,
         record: &FileRecord,
         ty: AttrType,
         name: &str,
     ) -> Result<Option<Stream>, Error> {
+        if !record.in_use() {
+            return Err(Error::Invalid("record not in use"));
+        }
         find_stream(record, &self.boot, ty, name)
     }
 
@@ -628,6 +632,8 @@ impl<S: ByteSource> Volume<S> {
     /// # Errors
     ///
     /// Errors of [`read_record`](Self::read_record), of the attributes and of the stream;
+    /// [`Error::Invalid`] when the record is not in use or is an extension record (its base
+    /// reference is not 0: ask for the base record, whose list names the extension);
     /// [`Error::Corrupt`] when an extension record is not in use, names another base record, or
     /// lacks the attribute its list entry describes, or when the extents are not contiguous;
     /// [`Error::Invalid`] for an entry whose sequence number is stale; [`Error::Limit`] past
@@ -635,12 +641,48 @@ impl<S: ByteSource> Volume<S> {
     /// [`attrlist::MAX_ENTRIES`].
     pub fn stream_of(&self, index: u64, ty: AttrType, name: &str) -> Result<Option<Stream>, Error> {
         let record = self.read_record(index)?;
-        match find_list(&record)? {
-            None => find_stream(&record, &self.boot, ty, name),
+        self.stream_in(&record, index, ty, name)
+    }
+
+    /// As [`stream_of`](Self::stream_of), for a record named by a [`FileReference`]: the record is
+    /// read and the reference's sequence number checked against it first, so a reference to a
+    /// reused record is refused instead of read.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] (`"stale file reference"`) when the sequence number differs; the errors
+    /// of [`stream_of`](Self::stream_of).
+    pub fn stream_of_ref(
+        &self,
+        reference: FileReference,
+        ty: AttrType,
+        name: &str,
+    ) -> Result<Option<Stream>, Error> {
+        let index = reference.index();
+        let record = self.read_record(index)?;
+        reference.check_against(&record)?;
+        self.stream_in(&record, index, ty, name)
+    }
+
+    fn stream_in(
+        &self,
+        record: &FileRecord,
+        index: u64,
+        ty: AttrType,
+        name: &str,
+    ) -> Result<Option<Stream>, Error> {
+        if !record.in_use() {
+            return Err(Error::Invalid("record not in use"));
+        }
+        if record.base_reference().index() != 0 {
+            return Err(Error::Invalid("not a base record"));
+        }
+        match find_list(record)? {
+            None => find_stream(record, &self.boot, ty, name),
             Some(list) if ty == AttrType::AttributeList => {
                 Stream::from_attribute(&list, &self.boot).map(Some)
             }
-            Some(list) => self.stream_via_list(&record, index, &list, ty, name),
+            Some(list) => self.stream_via_list(record, index, &list, ty, name),
         }
     }
 

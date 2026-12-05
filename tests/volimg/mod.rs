@@ -189,3 +189,81 @@ pub fn image_with_volume_record(attrs: &[Vec<u8>]) -> Vec<u8> {
     v[at..at + 1024].copy_from_slice(&rec);
     v
 }
+
+// ---- A 4Kn directory image (derived, not real) -------------------------------------------------
+
+/// Cluster size of [`wide_dir_image`]: 4,096-byte sectors, two per cluster.
+pub const WIDE_CLUSTER: usize = 8192;
+/// The directory of [`wide_dir_image`]: record 1, index records of 4,096 bytes (smaller than the
+/// cluster) at VCN 0 and VCN 8, which are byte 0 and byte 4,096 of its one-cluster allocation when a
+/// VCN counts 512 bytes and byte 0 and byte 32,768 (outside the allocation) when it counts the
+/// volume's 4,096-byte sectors.
+pub const WIDE_DIR: u64 = 1;
+/// Names of [`WIDE_DIR`] in order.
+pub const WIDE_NAMES: [&str; 3] = ["aaa", "mmm", "zzz"];
+
+fn wide_entry(name: &str, sub: Option<u64>) -> Vec<u8> {
+    let key = common::file_name_key(WIDE_DIR, name);
+    let reference = (3u64 << 48) | 0x32;
+    common::index_entry(reference, Some(&key), sub)
+}
+
+/// A volume with 4,096-byte sectors and 8,192-byte clusters (eight of them), 1,024-byte records,
+/// the `$MFT` in cluster 1 and the directory [`WIDE_DIR`] with its allocation in cluster 2.
+pub fn wide_dir_image() -> Vec<u8> {
+    let mut v = vec![0u8; 8 * WIDE_CLUSTER];
+    v[0..3].copy_from_slice(&[0xEB, 0x52, 0x90]);
+    v[3..11].copy_from_slice(b"NTFS    ");
+    put16(&mut v, 11, 4096);
+    v[13] = 2;
+    v[40..48].copy_from_slice(&16u64.to_le_bytes());
+    v[48..56].copy_from_slice(&1u64.to_le_bytes());
+    v[56..64].copy_from_slice(&7u64.to_le_bytes());
+    v[64] = 0xF6;
+    v[68] = 1;
+    v[510] = 0x55;
+    v[511] = 0xAA;
+    let root = common::index_root_value(
+        4096,
+        0xF4,
+        &[
+            wide_entry("mmm", Some(0)),
+            common::index_entry(0, None, Some(8)),
+        ],
+    );
+    let records = [
+        common::record(
+            &[common::nonresident(
+                0x80,
+                &[0x11, 0x01, 0x01, 0x00],
+                0,
+                8192,
+                8192,
+                8192,
+            )],
+            true,
+        ),
+        common::dir_record(&[
+            common::resident(0x90, "$I30", &root),
+            common::nonresident_named(0xA0, "$I30", &[0x11, 0x01, 0x02, 0x00], 0, 8192, 8192, 8192),
+        ]),
+    ];
+    for (i, r) in records.iter().enumerate() {
+        let at = WIDE_CLUSTER + i * 1024;
+        v[at..at + 1024].copy_from_slice(r);
+    }
+    let first = common::indx_record(
+        0,
+        4096,
+        &[wide_entry("aaa", None), common::index_entry(0, None, None)],
+    );
+    let second = common::indx_record(
+        8,
+        4096,
+        &[wide_entry("zzz", None), common::index_entry(0, None, None)],
+    );
+    let at = 2 * WIDE_CLUSTER;
+    v[at..at + 4096].copy_from_slice(&first);
+    v[at + 4096..at + 8192].copy_from_slice(&second);
+    v
+}

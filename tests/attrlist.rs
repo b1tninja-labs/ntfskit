@@ -159,6 +159,9 @@ fn an_extension_record_that_is_not_in_use_is_corrupt() {
     );
 }
 
+/// The loops an extension record's base reference can form: the base reference is compared with
+/// the record the list was read from, so a record that is its own base, or two records that are
+/// each other's base, never reach the base record and are refused (they cannot be followed round).
 #[test]
 fn list_loop_is_refused() {
     // Record 5 claims to be its own base: the base record 4 is never reached.
@@ -166,15 +169,27 @@ fn list_loop_is_refused() {
         ext_base: fileref(LIST_EXT, 1),
         ..ListCfg::default()
     };
-    assert!(matches!(error_of(&own), Error::Corrupt(_)));
+    assert_eq!(
+        error_of(&own),
+        Error::Corrupt("extension record names another base record")
+    );
     // Records 5 and 6 name each other as base; the list names record 5.
     let ring = ListCfg {
         ext_base: fileref(6, 1),
         extra: vec![(6, common::record_ext(&[], true, 1, fileref(LIST_EXT, 1)))],
         ..ListCfg::default()
     };
-    assert!(matches!(error_of(&ring), Error::Corrupt(_)));
-    // An entry that names the base record as the holder of an attribute it does not hold.
+    assert_eq!(
+        error_of(&ring),
+        Error::Corrupt("extension record names another base record")
+    );
+}
+
+/// Not a loop: a list entry that names the base record as the holder of an attribute (type 0x80,
+/// id 7) that the base record does not hold. The holder is looked up by type, name and id, and it
+/// is missing.
+#[test]
+fn an_entry_naming_the_base_for_an_attribute_it_lacks_is_refused() {
     let mut v = list_entry(0x80, 0, fileref(LIST_BASE, 1), BASE_EXTENT_ID, "");
     v.extend(list_entry(
         0x80,

@@ -23,6 +23,13 @@
 //! - The run list offset must lie in `64..=length`; an empty run list slice is accepted here and
 //!   left to the run decoder.
 //! - The compression unit is carried raw (the sources give its meaning only as unverified).
+//! - The flags are carried as they are in both forms. A resident attribute with the compressed
+//!   (`0x0001`) or sparse (`0x8000`) flag is **accepted**: FLATCAP says only a non-resident `$DATA`
+//!   can be compressed, but nothing recorded verifies how Windows writes small files in a
+//!   compressed directory (a resident `$DATA` header carrying the flag is recalled, unconfirmed), so
+//!   refusing it would turn an unconfirmed guess into a refusal to read a real file.
+//!   `Stream::from_attribute` reads a resident value whatever the flags say; a resident value is
+//!   never decompressed.
 
 use alloc::string::String;
 
@@ -460,10 +467,6 @@ fn parse(raw: &[u8]) -> Result<Attribute<'_>, Error> {
         1 => (parse_nonresident(raw)?, NONRESIDENT_HEADER_SIZE),
         _ => return Err(Error::Invalid("non-resident flag")),
     };
-    if matches!(form, Form::Resident { .. }) && (flags.compressed() || flags.sparse()) {
-        return Err(Error::Corrupt("compressed or sparse resident attribute"));
-    }
-
     let name = if name_len == 0 {
         Utf16Le::new(&[])
     } else {

@@ -491,12 +491,29 @@ fn encrypted_content_is_refused() {
     all(&r)[0].as_ref().unwrap().require_readable().unwrap();
 }
 
+/// The name is historical: this once asserted that a resident attribute with the compressed or
+/// sparse flag is `Corrupt`. FLATCAP says only non-resident `$DATA` can be compressed, but nothing
+/// verifies how Windows writes small files in compressed directories (a resident `$DATA` header
+/// carrying the flag is recalled, unconfirmed), so the parser now accepts it and exposes the flags
+/// as they are; `Stream::from_attribute` never decompresses a resident value.
 #[test]
 fn compressed_resident_is_corrupt() {
     for bits in [0x0001u16, 0x8000] {
-        let a = resident(0x80, &[], bits, 1, 0, &[1]);
+        let a = resident(0x80, &[], bits, 1, 0, &[1, 2, 3]);
         let r = region(&[&a]);
-        assert!(matches!(all(&r)[0], Err(Error::Corrupt(_))), "{bits:#x}");
+        let got = all(&r);
+        let attr = got[0]
+            .as_ref()
+            .unwrap_or_else(|e| panic!("{bits:#x}: {e:?}"));
+        assert_eq!(attr.flags().compressed(), bits == 0x0001, "{bits:#x}");
+        assert_eq!(attr.flags().sparse(), bits == 0x8000, "{bits:#x}");
+        assert!(matches!(
+            attr.form(),
+            ntfskit::attr::Form::Resident {
+                value: [1, 2, 3],
+                ..
+            }
+        ));
     }
     // Encrypted resident is carried (refused only for content).
     let a = resident(0x80, &[], 0x4000, 1, 0, &[1]);

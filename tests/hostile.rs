@@ -11,7 +11,9 @@ mod volimg;
 
 use ntfskit::attr::{self, AttrType};
 use ntfskit::boot::BOOT_SECTOR_SIZE;
+use ntfskit::dir::Directory;
 use ntfskit::index::{ENTRY_LAST, IndexRecordHeader, IndexRoot, MAX_ENTRIES_PER_NODE};
+use ntfskit::path::{self, UpCase};
 use ntfskit::volume::{Stream, Volume};
 use ntfskit::{ByteSource, Error, lznt1};
 
@@ -58,6 +60,14 @@ struct Tally {
     records: u32,
     streams: u32,
     reads: u32,
+    /// `stream_of` calls that returned a stream.
+    of_streams: u32,
+    /// Directories opened and listed in full.
+    dirs: u32,
+    /// Names found by `lookup` or `lookup_with`.
+    found: u32,
+    /// Paths resolved to a record.
+    resolved: u32,
 }
 
 /// Read `stream` through `source` in a few ways and check that every `Ok` is consistent.
@@ -141,6 +151,90 @@ fn exercise<S: ByteSource>(source: S, tally: &mut Tally) {
                 check_stream(&stream, vol.source(), tally);
             }
         }
+    }
+    walk_volume(&vol, tally);
+}
+
+/// The names the directory and path calls look for: ones the derived images hold, and one they do
+/// not.
+const LOOKUPS: [&str; 5] = ["alpha", "mmm", "zzz", "Windows", "nope"];
+
+/// The records of the derived images that are directories (the directory, list and path images).
+const DIRECTORY_RECORDS: [u64; 8] = [1, 2, 3, 5, 20, 24, 25, 26];
+
+/// The paths [`walk_volume`] resolves; the first three exist in the path image.
+const PATHS: [&str; 5] = [
+    r"\Windows\System32\config\SYSTEM",
+    "/windows/system32/CONFIG",
+    r"\Misc\scr\a",
+    r"\Windows\nope",
+    r"\Windows\..\x",
+];
+
+/// The calls above the record layer: `stream_of`, the directory index and path resolution. Each
+/// may fail; none may panic, and every `Ok` has to be consistent.
+fn walk_volume<S: ByteSource>(vol: &Volume<S>, tally: &mut Tally) {
+    let mft_records = vol.mft().size() / u64::from(vol.boot().mft_record_size());
+    for index in [0u64, 1, 2, 3, 4, 5, u64::MAX] {
+        for (ty, name) in [
+            (AttrType::Data, ""),
+            (AttrType::Data, "ads"),
+            (AttrType::AttributeList, ""),
+        ] {
+            match vol.stream_of(index, ty, name) {
+                Ok(Some(stream)) => {
+                    assert!(index < mft_records, "a stream from a record past the MFT");
+                    // Only a record in use and not an extension record serves a stream.
+                    let record = vol.read_record(index).unwrap();
+                    assert!(record.in_use());
+                    assert_eq!(record.base_reference().index(), 0);
+                    tally.of_streams += 1;
+                    // One short read and the past-the-end refusal; `check_stream` is for the
+                    // streams of `exercise`'s own loop above.
+                    let mut head = vec![0u8; usize::try_from(stream.size().min(64)).unwrap()];
+                    let _ = stream.read_at(vol.source(), 0, &mut head);
+                    assert!(
+                        stream
+                            .read_at(vol.source(), stream.size(), &mut [0u8; 1])
+                            .is_err()
+                    );
+                }
+                Ok(None) => assert!(index < mft_records),
+                Err(_) => {}
+            }
+        }
+    }
+    for index in DIRECTORY_RECORDS {
+        let Ok(directory) = Directory::open(vol, index) else {
+            continue;
+        };
+        if let Ok(entries) = directory.list() {
+            tally.dirs += 1;
+            for entry in &entries {
+                // A listed entry's key parses or errors; its reference is a 48-bit index.
+                let _ = entry.file_name();
+                assert!(entry.reference().index() < 1 << 48);
+            }
+        }
+        for name in LOOKUPS {
+            let units: Vec<u16> = name.encode_utf16().collect();
+            if let Ok(Some(entry)) = directory.lookup(&units) {
+                tally.found += 1;
+                assert_eq!(entry.file_name().unwrap().name.to_string_lossy(), name);
+            }
+            if let Ok(Some(_)) = directory.lookup_with(&units, <[u16]>::cmp) {
+                tally.found += 1;
+            }
+        }
+    }
+    let upcase = UpCase::ascii();
+    for p in PATHS {
+        if let Ok(Some(resolved)) = path::resolve(vol, &upcase, p) {
+            tally.resolved += 1;
+            assert!(resolved.index < mft_records);
+            assert!(resolved.record.in_use());
+        }
+        let _ = path::read_file(vol, &upcase, p, 1 << 16);
     }
 }
 
@@ -250,6 +344,129 @@ fn truncation_and_bitflip_sweep_never_panics() {
 
     index_sweeps();
     lznt1_sweeps();
+}
+
+/// Flip every bit of `img[range]` and cut the image at each of `cuts` (-1, 0, +1), running the
+/// whole path each time.
+fn damage(img: &[u8], ranges: &[std::ops::Range<usize>], cuts: &[usize], tally: &mut Tally) {
+    let mut work = img.to_vec();
+    for range in ranges {
+        flip_sweep(&mut work, range.clone(), tally);
+    }
+    assert_eq!(work, img, "the sweep must restore every bit it flips");
+    for cut in cuts {
+        for len in [cut.saturating_sub(1), *cut, cut + 1] {
+            exercise(&img[..len.min(img.len())], tally);
+        }
+    }
+}
+
+/// `stream_of`, the directory index and path resolution under the same bit flips and cuts, on the
+/// images that have the records for them: the directory image (small, branch and sector
+/// directories), the list image (a stream split over an extension record, with the list resident
+/// and in clusters) and the path image. Each sweep first checks the undamaged image gets through
+/// every call, so a sweep that never reached the calls is a failure and not a pass.
+#[test]
+fn directory_list_and_path_calls_survive_flips_and_cuts() {
+    // The bytes of each record that are flipped: its header, update sequence array, attribute
+    // headers and the start of the index root (a full 1,024-byte record per record would take
+    // minutes in a debug build).
+    const HEAD: usize = 288;
+    let mft = common::MFT_LCN * common::CLUSTER;
+
+    // Directory image: records 1 to 4, and the branch directory's INDX records (first 256 bytes of
+    // each: header and entries).
+    let dirs = common::dir_image();
+    let mut base = Tally::default();
+    exercise(&dirs[..], &mut base);
+    assert!(base.dirs >= 3 && base.found >= 6, "{base:?}");
+    let mut ranges: Vec<std::ops::Range<usize>> = (1..5)
+        .map(|r| mft + r * 1024..mft + r * 1024 + HEAD)
+        .collect();
+    for vcn in [0usize, 4, 8] {
+        let at = common::BRANCH_ALLOC_LCN * common::CLUSTER + vcn * common::CLUSTER;
+        ranges.push(at..at + 192);
+    }
+    let sector = common::SECTOR_ALLOC_LCN * common::CLUSTER;
+    ranges.push(sector..sector + 128);
+    ranges.push(sector + 512..sector + 512 + 128);
+    let cuts = [
+        mft + 1024,
+        mft + 2 * 1024,
+        mft + 3 * 1024,
+        mft + 4 * 1024,
+        common::BRANCH_ALLOC_LCN * common::CLUSTER,
+        common::BRANCH_ALLOC_LCN * common::CLUSTER + 4096,
+        common::SECTOR_ALLOC_LCN * common::CLUSTER,
+        common::SECTOR_ALLOC_LCN * common::CLUSTER + 512,
+    ];
+    let mut t = Tally::default();
+    damage(&dirs, &ranges, &cuts, &mut t);
+    assert!(t.dirs > t.runs / 2 && t.found > t.runs, "{t:?}");
+
+    // The 4Kn directory image.
+    let wide = volimg::wide_dir_image();
+    let mut base = Tally::default();
+    exercise(&wide[..], &mut base);
+    assert!(base.dirs == 1, "{base:?}");
+    let at = 2 * volimg::WIDE_CLUSTER;
+    let mut t = Tally::default();
+    damage(
+        &wide,
+        &[
+            volimg::WIDE_CLUSTER + 1024..volimg::WIDE_CLUSTER + 1024 + HEAD,
+            at..at + 192,
+            at + 4096..at + 4096 + 192,
+        ],
+        &[at, at + 4096],
+        &mut t,
+    );
+    assert!(t.dirs > 0, "{t:?}");
+
+    // List images: the extension record's list in the base record and in clusters.
+    for nonresident in [false, true] {
+        let cfg = common::ListCfg {
+            list_nonresident: nonresident,
+            ..common::ListCfg::default()
+        };
+        let img = common::list_image(&cfg);
+        let mut base = Tally::default();
+        exercise(&img[..], &mut base);
+        assert!(base.of_streams >= 6, "{base:?}");
+        let mut ranges = vec![
+            mft + 4 * 1024..mft + 4 * 1024 + HEAD,
+            mft + 5 * 1024..mft + 5 * 1024 + HEAD,
+        ];
+        if nonresident {
+            ranges.push(40 * common::CLUSTER..40 * common::CLUSTER + 64);
+        }
+        let mut t = Tally::default();
+        damage(
+            &img,
+            &ranges,
+            &[mft + 4 * 1024, mft + 5 * 1024, mft + 6 * 1024],
+            &mut t,
+        );
+        assert!(t.of_streams > t.runs, "{t:?}");
+    }
+
+    // Path image: the root, the Windows chain, `Misc` and `scr` (records 5, 23, 24, 25, 26, 20).
+    let paths = common::path_image();
+    let pmft = 100 * common::CLUSTER;
+    let mut base = Tally::default();
+    exercise(&paths[..], &mut base);
+    assert!(base.resolved >= 3 && base.dirs >= 5, "{base:?}");
+    let ranges: Vec<std::ops::Range<usize>> = [5usize, 24, 25, 26]
+        .iter()
+        .map(|r| pmft + r * 1024..pmft + r * 1024 + HEAD)
+        .collect();
+    let cuts: Vec<usize> = [5usize, 20, 24, 25, 26, 27]
+        .iter()
+        .map(|r| pmft + r * 1024)
+        .collect();
+    let mut t = Tally::default();
+    damage(&paths, &ranges, &cuts, &mut t);
+    assert!(t.resolved > 0 && t.dirs > 0, "{t:?}");
 }
 
 /// An index entry: reference, key, flags, optional sub-node VCN.

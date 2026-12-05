@@ -3,9 +3,10 @@
 mod common;
 mod volimg;
 
+use ntfskit::Error;
 use ntfskit::attr::AttrType;
+use ntfskit::record::FileReference;
 use ntfskit::volume::{MirrorState, Volume};
-use ntfskit::{ByteSource, Error};
 
 #[test]
 fn record_zero_describes_the_mft() {
@@ -120,12 +121,93 @@ fn the_mirror_is_compared_only_as_far_as_the_mft_goes() {
     assert_eq!(vol.mirror_report().states().len(), 4);
 }
 
+/// Both halves of "record 0 must describe the MFT", each by its exact error.
 #[test]
 fn record_zero_not_in_use_or_without_data_is_refused() {
-    let mut img = common::image();
     let at = common::MFT_LCN * common::CLUSTER;
-    // Flip record 0's in-use flag (offset 22) off: fix-up tails are untouched by this edit.
+    // Half one: the in-use flag (offset 22) cleared; fix-up tails are untouched by this edit.
+    let mut img = common::image();
     img[at + 22] = 0;
-    assert!(Volume::open(&img[..]).is_err());
-    let _ = ByteSource::len(&img[..]);
+    assert_eq!(
+        Volume::open(&img[..]).unwrap_err(),
+        Error::Corrupt("record 0 is not in use")
+    );
+    // Half two: record 0 in use but with no unnamed $DATA (only a resident $STANDARD_INFORMATION).
+    let mut img = common::image();
+    let bare = common::record(&[common::resident(0x10, "", &[0u8; 8])], true);
+    img[at..at + 1024].copy_from_slice(&bare);
+    assert_eq!(
+        Volume::open(&img[..]).unwrap_err(),
+        Error::Corrupt("record 0 has no data stream")
+    );
+}
+
+const FREED: usize = 3;
+
+fn freed_record_image() -> Vec<u8> {
+    let mut img = common::image();
+    img[common::MFT_LCN * common::CLUSTER + FREED * 1024 + 22] = 0;
+    img
+}
+
+#[test]
+fn a_record_that_is_not_in_use_is_refused() {
+    // Control: the unmodified image serves record 3.
+    let good = common::image();
+    let vol = Volume::open(&good[..]).unwrap();
+    assert!(vol.stream_of(3, AttrType::Data, "").unwrap().is_some());
+
+    let img = freed_record_image();
+    let vol = Volume::open(&img[..]).unwrap();
+    assert_eq!(
+        vol.stream_of(3, AttrType::Data, "").unwrap_err(),
+        Error::Invalid("record not in use")
+    );
+    let record = vol.read_record(3).unwrap();
+    assert!(!record.in_use());
+    assert_eq!(
+        vol.stream(&record, AttrType::Data, "").unwrap_err(),
+        Error::Invalid("record not in use")
+    );
+    let reference = FileReference::new(3, 1).unwrap();
+    assert_eq!(
+        vol.stream_of_ref(reference, AttrType::Data, "")
+            .unwrap_err(),
+        Error::Invalid("record not in use")
+    );
+}
+
+#[test]
+fn an_extension_record_is_not_a_base_record() {
+    let mut img = common::image();
+    // Record 1 becomes an extension record of record 3 (base reference at offset 32).
+    let at = common::MFT_LCN * common::CLUSTER + 1024;
+    img[at + 32..at + 40].copy_from_slice(&common::fileref(3, 1).to_le_bytes());
+    let vol = Volume::open(&img[..]).unwrap();
+    assert_eq!(
+        vol.stream_of(1, AttrType::Data, "").unwrap_err(),
+        Error::Invalid("not a base record")
+    );
+    // The base record itself is still served.
+    assert!(vol.stream_of(3, AttrType::Data, "").unwrap().is_some());
+}
+
+#[test]
+fn a_reference_is_checked_against_the_record() {
+    let img = common::image();
+    let vol = Volume::open(&img[..]).unwrap();
+    // The image's records carry sequence 1.
+    let good = FileReference::new(3, 1).unwrap();
+    let stream = vol
+        .stream_of_ref(good, AttrType::Data, "")
+        .unwrap()
+        .unwrap();
+    let mut buf = [0u8; 4];
+    stream.read_at(vol.source(), 0, &mut buf).unwrap();
+    assert_eq!(&buf, b"main");
+    let stale = FileReference::new(3, 2).unwrap();
+    assert_eq!(
+        vol.stream_of_ref(stale, AttrType::Data, "").unwrap_err(),
+        Error::Invalid("stale file reference")
+    );
 }

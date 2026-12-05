@@ -7,6 +7,7 @@
 #![allow(clippy::cast_possible_truncation)] // hand-built vectors are a few KiB
 
 mod common;
+mod volimg;
 
 use ntfskit::Error;
 use ntfskit::dir::{self, DirEntry, DirIndex, Directory, MAX_DEPTH, vcn_unit};
@@ -755,5 +756,20 @@ fn depth_cap() {
     assert_eq!(
         path::resolve(&v, &upcase, &over),
         Err(Error::Limit("path depth"))
+    );
+}
+
+/// `Directory::open` counts a sub-node VCN as 512 bytes when the index record is smaller than the
+/// cluster, even where the volume's sectors are 4,096 bytes (the rule is unverified; see
+/// `dir.rs`). Here the records sit at byte 0 and byte 4,096 of the allocation, VCN 0 and VCN 8.
+#[test]
+fn small_index_records_count_vcns_in_512_byte_units_on_a_4kn_volume() {
+    let img = volimg::wide_dir_image();
+    let v = vol(&img);
+    assert_eq!(v.boot().bytes_per_sector(), 4096);
+    assert_eq!(v.boot().cluster_size(), 8192);
+    assert_eq!(
+        names(&dir::list(&v, volimg::WIDE_DIR).unwrap()),
+        volimg::WIDE_NAMES
     );
 }

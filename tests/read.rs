@@ -10,6 +10,25 @@ fn volume(img: &[u8]) -> Volume<&[u8]> {
     Volume::open(img).unwrap()
 }
 
+/// A resident `$DATA` carrying the compressed or sparse flag is read as stored: a resident value
+/// is never decompressed (see the note on `compressed_resident_is_corrupt` in `tests/attr.rs`).
+#[test]
+fn resident_stream_with_the_compressed_flag_reads_its_bytes() {
+    for flags in [0x0001u16, 0x8000] {
+        let mut a = common::resident(0x80, "", b"stored as is");
+        a[12..14].copy_from_slice(&flags.to_le_bytes());
+        let img = volimg::image_with_volume_record(&[a]);
+        let vol = volume(&img);
+        let stream = vol
+            .stream_of(volimg::VOLUME_RECORD as u64, AttrType::Data, "")
+            .unwrap()
+            .unwrap();
+        let mut b = vec![0u8; 12];
+        stream.read_at(vol.source(), 0, &mut b).unwrap();
+        assert_eq!(&b, b"stored as is", "{flags:#x}");
+    }
+}
+
 #[test]
 fn resident_stream_reads() {
     let img = common::image();

@@ -7,11 +7,12 @@
 #![allow(dead_code, clippy::too_many_lines)]
 
 use ntfskit::Error;
-use ntfskit::attr;
+use ntfskit::attr::{self, AttrType};
+use ntfskit::dir::{self, Directory};
 use ntfskit::index::{IndexRecordHeader, IndexRoot, MAX_ENTRIES_PER_NODE};
 use ntfskit::lznt1;
 use ntfskit::runs::{self, Limits};
-use ntfskit::volume::{Stream, Volume};
+use ntfskit::volume::{self, Stream, Volume};
 
 use crate::common;
 
@@ -52,6 +53,10 @@ pub enum Expect {
 pub enum Input {
     /// A whole volume: open, read records 0 to 3, build and read their streams.
     Image(Vec<u8>),
+    /// A whole volume, then [`Volume::stream_of`] for the unnamed `$DATA` of record `index`.
+    StreamOf { img: Vec<u8>, index: u64 },
+    /// A whole volume, then [`Directory::open`] on record `index`.
+    DirOpen { img: Vec<u8>, index: u64 },
     /// A run list for [`runs::decode`].
     Runs {
         data: Vec<u8>,
@@ -87,6 +92,14 @@ pub struct Case {
 pub fn run(input: &Input) -> Result<(), Error> {
     match input {
         Input::Image(img) => run_image(img),
+        Input::StreamOf { img, index } => {
+            let vol = Volume::open(img.as_slice())?;
+            vol.stream_of(*index, AttrType::Data, "").map(drop)
+        }
+        Input::DirOpen { img, index } => {
+            let vol = Volume::open(img.as_slice())?;
+            Directory::open(&vol, *index).map(drop)
+        }
         Input::Runs {
             data,
             max_runs,
@@ -846,5 +859,107 @@ pub fn cases() -> Vec<Case> {
         SMALL,
     ));
 
+    caps_on_lists_and_roots(&mut v);
+
     v
+}
+
+/// `count` list entries of an unwanted type (`$FILE_NAME`), each naming another extension record
+/// (6, 7, ...). Only the count of distinct records matters: nothing wanted, so none is read.
+fn many_extension_records(count: u64) -> Input {
+    let mut value = Vec::new();
+    for i in 0..count {
+        value.extend(common::list_entry(
+            0x30,
+            0,
+            common::fileref(6 + i, 1),
+            1,
+            "",
+        ));
+    }
+    let cfg = common::ListCfg {
+        list_value: Some(value),
+        ..common::ListCfg::default()
+    };
+    Input::StreamOf {
+        img: common::list_image(&cfg),
+        index: common::LIST_BASE,
+    }
+}
+
+/// The crate caps on what a volume can make the reader hold: the list value, the distinct
+/// extension records and the index root. Each has a control at the cap and a case one past it.
+fn caps_on_lists_and_roots(v: &mut Vec<Case>) {
+    use Expect::{Err as E, Ok as Fine};
+    let cap_list = volume::MAX_LIST_BYTES;
+    let sparse_list = |bytes: u64| {
+        let clusters = bytes / common::CLUSTER as u64;
+        let attr = common::nonresident(
+            0x20,
+            &sparse_run(clusters),
+            clusters - 1,
+            bytes,
+            bytes,
+            bytes,
+        );
+        let mut img = common::image();
+        let at = rec_at(4);
+        img[at..at + 1024].copy_from_slice(&common::record(&[attr], true));
+        Input::StreamOf { img, index: 4 }
+    };
+    // A zero-filled list of exactly the cap is read whole and then is not a list (`Corrupt`), so this
+    // control only shows that the size check lets it through (the case is not named a control: the probe wants those to end Ok); one cluster more is `Limit`, refused
+    // before any byte is read.
+    v.push(case(
+        "attribute list: value of MAX_LIST_BYTES (at the cap: passes the size check, then is not a list)",
+        sparse_list(cap_list),
+        E(Kind::Corrupt),
+        (2 * MIB, 4 * MIB),
+    ));
+    v.push(case(
+        "attribute list: value of MAX_LIST_BYTES + one cluster",
+        sparse_list(cap_list + common::CLUSTER as u64),
+        E(Kind::Limit),
+        SMALL,
+    ));
+    v.push(case(
+        "attribute list: 64 distinct extension records (control: at the cap)",
+        many_extension_records(volume::MAX_EXTENSION_RECORDS as u64),
+        Fine,
+        SMALL,
+    ));
+    v.push(case(
+        "attribute list: 65 distinct extension records",
+        many_extension_records(volume::MAX_EXTENSION_RECORDS as u64 + 1),
+        E(Kind::Limit),
+        SMALL,
+    ));
+    let sparse_root = |bytes: u64| {
+        let clusters = bytes.div_ceil(common::CLUSTER as u64);
+        let attr = common::nonresident_named(
+            0x90,
+            "$I30",
+            &sparse_run(clusters),
+            clusters - 1,
+            clusters * common::CLUSTER as u64,
+            bytes,
+            bytes,
+        );
+        let mut img = common::image();
+        let at = rec_at(1);
+        img[at..at + 1024].copy_from_slice(&common::dir_record(&[attr]));
+        Input::DirOpen { img, index: 1 }
+    };
+    v.push(case(
+        "index root: MAX_ROOT_SIZE bytes (at the cap: passes the size check, then is not a root)",
+        sparse_root(dir::MAX_ROOT_SIZE),
+        E(Kind::Corrupt),
+        (2 * 64 * KIB, 4 * 64 * KIB),
+    ));
+    v.push(case(
+        "index root: MAX_ROOT_SIZE + 1 bytes",
+        sparse_root(dir::MAX_ROOT_SIZE + 1),
+        E(Kind::Limit),
+        SMALL,
+    ));
 }
