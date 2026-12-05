@@ -181,3 +181,287 @@ pub fn expected_stream_two(img: &[u8]) -> Vec<u8> {
     e[3072..3500].copy_from_slice(&img[20 * CLUSTER..20 * CLUSTER + 428]);
     e
 }
+
+// ---- Directory images (derived; additive: nothing above this line changed) ----
+
+/// The update sequence number written into index records.
+pub const INDX_USN: u16 = 0x0005;
+
+/// The `allocated size` field every [`file_name_key`] carries: its bytes sit at body offsets 40 to
+/// 47, so a record whose block tail falls there shows a missing fix-up.
+pub const KEY_ALLOCATED: u64 = 0x1122_3344_5566_7788;
+
+/// A `$FILE_NAME` body with the given parent and name (Win32 namespace).
+pub fn file_name_key(parent: u64, name: &str) -> Vec<u8> {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let mut k = vec![0u8; 66 + units.len() * 2];
+    put64(&mut k, 0, parent);
+    put64(&mut k, 40, KEY_ALLOCATED);
+    put64(&mut k, 48, 0x99);
+    k[64] = u8::try_from(units.len()).unwrap();
+    k[65] = 1;
+    for (i, u) in units.iter().enumerate() {
+        put16(&mut k, 66 + i * 2, *u);
+    }
+    k
+}
+
+/// One index entry. `key` is `None` for the last entry; `sub` is a sub-node VCN.
+pub fn index_entry(reference: u64, key: Option<&[u8]>, sub: Option<u64>) -> Vec<u8> {
+    let key_len = key.map_or(0, <[u8]>::len);
+    let mut len = (16 + key_len).next_multiple_of(8);
+    if sub.is_some() {
+        len += 8;
+    }
+    let mut e = vec![0u8; len];
+    put64(&mut e, 0, reference);
+    put16(&mut e, 8, u16::try_from(len).unwrap());
+    put16(&mut e, 10, u16::try_from(key_len).unwrap());
+    let flags = u32::from(sub.is_some()) | if key.is_none() { 2 } else { 0 };
+    put32(&mut e, 12, flags);
+    if let Some(k) = key {
+        e[16..16 + k.len()].copy_from_slice(k);
+    }
+    if let Some(v) = sub {
+        put64(&mut e, len - 8, v);
+    }
+    e
+}
+
+fn any_sub_node(entries: &[Vec<u8>]) -> bool {
+    entries.iter().any(|e| e[12] & 1 != 0)
+}
+
+/// An `$INDEX_ROOT` value for a file-name index (type 0x30, collation 1).
+pub fn index_root_value(record_size: u32, clusters_raw: u8, entries: &[Vec<u8>]) -> Vec<u8> {
+    let body: Vec<u8> = entries.concat();
+    let total = u32::try_from(16 + body.len()).unwrap();
+    let mut v = vec![0u8; 32];
+    put32(&mut v, 0, 0x30);
+    put32(&mut v, 4, 1);
+    put32(&mut v, 8, record_size);
+    v[12] = clusters_raw;
+    put32(&mut v, 16, 16);
+    put32(&mut v, 20, total);
+    put32(&mut v, 24, total);
+    put32(&mut v, 28, u32::from(any_sub_node(entries)));
+    v.extend(body);
+    v
+}
+
+/// An index record of `size` bytes (a multiple of 512) holding `entries`, with fix-ups applied as
+/// on disk: the last two bytes of every 512-byte block hold [`INDX_USN`] and the originals sit in
+/// the update sequence array at offset 40. The entries start at byte 64.
+pub fn indx_record(vcn: u64, size: usize, entries: &[Vec<u8>]) -> Vec<u8> {
+    let body: Vec<u8> = entries.concat();
+    assert!(64 + body.len() <= size, "entries do not fit the record");
+    let blocks = size / 512;
+    let mut v = vec![0u8; size];
+    v[..4].copy_from_slice(b"INDX");
+    put16(&mut v, 4, 40);
+    put16(&mut v, 6, u16::try_from(blocks + 1).unwrap());
+    put64(&mut v, 8, 77);
+    put64(&mut v, 16, vcn);
+    put32(&mut v, 24, 40);
+    put32(&mut v, 28, u32::try_from(40 + body.len()).unwrap());
+    put32(&mut v, 32, u32::try_from(size - 24).unwrap());
+    put32(&mut v, 36, u32::from(any_sub_node(entries)));
+    v[64..64 + body.len()].copy_from_slice(&body);
+    put16(&mut v, 40, INDX_USN);
+    for block in 1..=blocks {
+        let tail = block * 512 - 2;
+        let orig = [v[tail], v[tail + 1]];
+        v[40 + 2 * block..42 + 2 * block].copy_from_slice(&orig);
+        put16(&mut v, tail, INDX_USN);
+    }
+    v
+}
+
+/// A non-resident attribute with a name (placed at byte 64, the run list after it).
+pub fn nonresident_named(
+    ty: u32,
+    name: &str,
+    runs: &[u8],
+    last_vcn: u64,
+    allocated: u64,
+    real: u64,
+    initialized: u64,
+) -> Vec<u8> {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let runs_at = (64 + units.len() * 2).next_multiple_of(8);
+    let mut a = vec![0u8; runs_at];
+    put32(&mut a, 0, ty);
+    a[8] = 1;
+    a[9] = u8::try_from(units.len()).unwrap();
+    put16(&mut a, 10, 64);
+    put16(&mut a, 14, 2);
+    put64(&mut a, 24, last_vcn);
+    put16(&mut a, 32, u16::try_from(runs_at).unwrap());
+    put64(&mut a, 40, allocated);
+    put64(&mut a, 48, real);
+    put64(&mut a, 56, initialized);
+    for (i, u) in units.iter().enumerate() {
+        put16(&mut a, 64 + i * 2, *u);
+    }
+    a.extend_from_slice(runs);
+    pad8(&mut a);
+    let len = a.len();
+    put32(&mut a, 4, u32::try_from(len).unwrap());
+    a
+}
+
+/// A directory file record: [`record`] with the directory flag (0x0002) set.
+pub fn dir_record(attrs: &[Vec<u8>]) -> Vec<u8> {
+    let mut r = record(attrs, true);
+    r[22] |= 2;
+    r
+}
+
+/// MFT record of the small, leaf-only directory in [`dir_image`].
+pub const SMALL_DIR: u64 = 1;
+/// MFT record of the branch directory (4,096-byte index records at VCN 0, 4 and 8) in [`dir_image`].
+pub const BRANCH_DIR: u64 = 2;
+/// MFT record of the directory with 512-byte index records, smaller than a cluster.
+pub const SECTOR_DIR: u64 = 3;
+/// MFT record of a plain file (not a directory).
+pub const PLAIN_FILE: u64 = 4;
+
+/// Names of [`SMALL_DIR`] in order.
+pub const SMALL_NAMES: [&str; 3] = ["alpha", "beta", "gamma"];
+/// Names of [`BRANCH_DIR`] in tree (in-order) order. "Zed" sits after "nnn" because the real
+/// collation folds case: in binary order it would come first.
+pub const BRANCH_NAMES: [&str; 10] = [
+    "aaa", "bbb", "ccc", "ddd", "eee", "kkk", "mmm", "nnn", "Zed", "zzz",
+];
+/// Names of [`SECTOR_DIR`] in order.
+pub const SECTOR_NAMES: [&str; 3] = ["aaa", "mmm", "zzz"];
+
+/// The file reference [`dir_image`] gives to the entry called `name` in directory `dir`.
+pub fn entry_reference(dir: u64, name: &str) -> u64 {
+    let pos = match dir {
+        SMALL_DIR => SMALL_NAMES.iter().position(|n| *n == name),
+        BRANCH_DIR => BRANCH_NAMES.iter().position(|n| *n == name),
+        _ => SECTOR_NAMES.iter().position(|n| *n == name),
+    }
+    .unwrap();
+    (7 << 48) | (100 * dir + pos as u64)
+}
+
+fn dir_entry(dir: u64, name: &str, sub: Option<u64>) -> Vec<u8> {
+    let key = file_name_key(dir, name);
+    index_entry(entry_reference(dir, name), Some(&key), sub)
+}
+
+/// First cluster of the branch directory's allocation (12 clusters).
+pub const BRANCH_ALLOC_LCN: usize = 32;
+/// The cluster of the sector directory's allocation (1 cluster).
+pub const SECTOR_ALLOC_LCN: usize = 48;
+
+/// A second volume image with directories: the geometry and `$MFT` of [`image`], records 1 to 4
+/// replaced. See [`SMALL_DIR`], [`BRANCH_DIR`], [`SECTOR_DIR`] and [`PLAIN_FILE`].
+///
+/// The branch directory's root has "ccc" (sub-node VCN 0), "mmm" (VCN 4) and a last entry (VCN 8);
+/// the clusters are 1,024 bytes and the records 4,096, so a VCN counts clusters. The sector
+/// directory's records are 512 bytes, in one cluster, at VCN 0 and 1: a VCN counts sectors.
+pub fn dir_image() -> Vec<u8> {
+    let mut v = image();
+    let small_root = index_root_value(
+        4096,
+        4,
+        &[
+            dir_entry(SMALL_DIR, "alpha", None),
+            dir_entry(SMALL_DIR, "beta", None),
+            dir_entry(SMALL_DIR, "gamma", None),
+            index_entry(0, None, None),
+        ],
+    );
+    let b = BRANCH_DIR;
+    let branch_root = index_root_value(
+        4096,
+        4,
+        &[
+            dir_entry(b, "ccc", Some(0)),
+            dir_entry(b, "mmm", Some(4)),
+            index_entry(0, None, Some(8)),
+        ],
+    );
+    let sector_root = index_root_value(
+        512,
+        0xF7,
+        &[
+            dir_entry(SECTOR_DIR, "mmm", Some(0)),
+            index_entry(0, None, Some(1)),
+        ],
+    );
+    let recs = [
+        dir_record(&[resident(0x90, "$I30", &small_root)]),
+        dir_record(&[
+            resident(0x90, "$I30", &branch_root),
+            nonresident_named(
+                0xA0,
+                "$I30",
+                &[0x11, 0x0C, 0x20, 0x00],
+                11,
+                12288,
+                12288,
+                12288,
+            ),
+        ]),
+        dir_record(&[
+            resident(0x90, "$I30", &sector_root),
+            nonresident_named(0xA0, "$I30", &[0x11, 0x01, 0x30, 0x00], 0, 1024, 1024, 1024),
+        ]),
+        record(&[resident(0x80, "", b"plain")], true),
+    ];
+    for (i, r) in recs.iter().enumerate() {
+        let at = MFT_LCN * CLUSTER + (1 + i) * 1024;
+        v[at..at + 1024].copy_from_slice(r);
+    }
+    let nodes = [
+        (
+            0u64,
+            vec![
+                dir_entry(b, "aaa", None),
+                dir_entry(b, "bbb", None),
+                index_entry(0, None, None),
+            ],
+        ),
+        (
+            4,
+            vec![
+                dir_entry(b, "ddd", None),
+                dir_entry(b, "eee", None),
+                dir_entry(b, "kkk", None),
+                index_entry(0, None, None),
+            ],
+        ),
+        (
+            8,
+            vec![
+                dir_entry(b, "nnn", None),
+                dir_entry(b, "Zed", None),
+                dir_entry(b, "zzz", None),
+                index_entry(0, None, None),
+            ],
+        ),
+    ];
+    for (vcn, entries) in &nodes {
+        let at = BRANCH_ALLOC_LCN * CLUSTER + usize::try_from(*vcn).unwrap() * CLUSTER;
+        v[at..at + 4096].copy_from_slice(&indx_record(*vcn, 4096, entries));
+    }
+    let sector_nodes = [
+        vec![
+            dir_entry(SECTOR_DIR, "aaa", None),
+            index_entry(0, None, None),
+        ],
+        vec![
+            dir_entry(SECTOR_DIR, "zzz", None),
+            index_entry(0, None, None),
+        ],
+    ];
+    for (vcn, entries) in sector_nodes.iter().enumerate() {
+        let at = SECTOR_ALLOC_LCN * CLUSTER + vcn * 512;
+        v[at..at + 512].copy_from_slice(&indx_record(vcn as u64, 512, entries));
+    }
+    v
+}
