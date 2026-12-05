@@ -20,6 +20,7 @@ pub mod fixup;
 pub mod index;
 pub mod le;
 pub mod lznt1;
+pub mod path;
 pub mod record;
 pub mod runs;
 pub mod source;
