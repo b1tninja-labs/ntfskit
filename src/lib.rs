@@ -1,4 +1,31 @@
 //! Read-only, sans-I/O NTFS volume reader: files and directories out of a volume, built for reading registry hives from Windows images
+//!
+//! `ntfskit` owns no file, socket, clock or random source. The caller supplies bytes through
+//! [`ByteSource`]; every length, count and offset is checked against the volume and a cap before
+//! it sizes an allocation or a loop, and the crate never writes a volume.
+//!
+//! **No normative specification of the NTFS on-disk format exists.** Every layout here is taken
+//! from the secondary documents recorded in `docs/sources.md` (libfsntfs, Linux-NTFS) and none has
+//! been checked against a real volume yet. Module documentation cites the source and section.
+#![no_std]
+
+extern crate alloc;
+
+pub mod attr;
+pub mod boot;
+pub mod filename;
+pub mod fixup;
+pub mod index;
+pub mod le;
+pub mod lznt1;
+pub mod record;
+pub mod runs;
+pub mod source;
+
+mod error;
+
+pub use error::Error;
+pub use source::ByteSource;
 
 /// The name of this crate, as Cargo knows it.
 #[must_use]
