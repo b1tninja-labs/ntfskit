@@ -1,0 +1,122 @@
+# ntfskit-cli
+
+A command-line front end of [`ntfskit`](..) that reads **one NTFS volume** from an image file, read-only:
+
+    ntfskit info    <image> [--offset BYTES] [--length BYTES] [--json]
+    ntfskit ls      <image> <path> [--offset BYTES] [--json]
+    ntfskit stat    <image> <path> [--offset BYTES] [--json]
+    ntfskit cat     <image> <path> [--stream NAME] [--offset BYTES] [--max BYTES]
+    ntfskit extract <image> <path> <outdir> [--offset BYTES] [--max BYTES]
+                    [--max-total BYTES] [--max-files N] [--force] [--json]
+    ntfskit --help | -h
+    ntfskit --version
+
+It is a separate crate with its own `[workspace]`, so the root `ntfskit` crate stays I/O-free and its gates never build
+it. Package `ntfskit-cli`, binary `ntfskit`, `publish = false`, `unsafe_code = "forbid"`. Its only dependency is
+`ntfskit` (path `..`); argument parsing, JSON output and the FILETIME conversion are written by hand. Build and test it
+from this directory:
+
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+
+## Commands
+
+- `info`: boot geometry, MFT size, NTFS version, volume flags (dirty), and the state of the `$MFTMirr` comparison.
+- `ls`: one line per entry, `record  d|f  size  name`. The DOS (8.3) twin of a long name is not listed. The size comes
+  from the entry's own record, not from the possibly stale copy in the index.
+- `stat`: record number, sequence, directory or file, in-use flag, hard link count, the unnamed stream's size and
+  allocation, every `$DATA` stream (named ones too) with its size, residency and compressed, sparse and encrypted
+  flags, the `$FILE_NAME` names (non-DOS), the reparse flag, and the four `$STANDARD_INFORMATION` times. Each time is
+  printed as the raw FILETIME and as ISO-8601 UTC with seven fractional digits ([MS-DTYP] 2.3.3: 100 ns ticks since
+  1601-01-01), or `out of range` when the year passes 9999. Only the base record is read for these attributes.
+- `cat`: the unnamed (or `--stream NAME`) `$DATA` bytes to stdout, in 1 MiB chunks. Refuses a stream over `--max`
+  (default 64 MiB) with exit 2 before writing anything.
+- `extract`: copies a file or a directory tree into `<outdir>` (created if missing). `\docs` lands in `outdir/docs/`;
+  the root `\` lands in `outdir/` itself. Only the unnamed data stream is copied.
+
+Paths use `\` or `/`; the root is `\`. Case folds with the volume's `$UpCase`; if it cannot be loaded the tool says so on
+stderr and folds ASCII only.
+
+`--json` (info, ls, stat, extract) prints one JSON document on one line, keys in a fixed order, strings escaped per
+RFC 8259; an unpaired UTF-16 surrogate in a name prints as U+FFFD. Errors are never JSON: they are one line on stderr.
+
+### Locating the volume
+
+`--offset BYTES` is where the NTFS volume starts inside the image file (default 0). **ntfskit-cli does not read
+partition tables** in the default build: partition layouts are not sourced in this repository. For a whole-disk image
+find the partition start with a partition tool and pass it as `--offset`. `--length BYTES` (info only) limits the
+window; by default the window runs to the end of the file.
+
+### `extract` and hostile input
+
+NTFS names can hold characters, device names and shapes a host file system must not receive. Every name is sanitized
+before it is joined to its directory: control characters and `<>:"/\|?*` become `_`, a trailing dot or space becomes
+`_` (so `.` and `..` cannot occur), a Windows device name (`CON`, `NUL`, `COM1`, ...) gets a leading `_`, an empty name
+becomes `_`, a name over 200 bytes is cut, and names that collide after sanitizing (case-insensitively) get `~1`, `~2`.
+The join is then checked to be exactly one plain component directly below its directory. Reparse points are never
+followed (they are skipped and reported), a directory that lists itself or an ancestor is skipped, stale references and
+records not in use are skipped. Limits, all refused with exit 2 and a one-line message:
+
+| limit | default | flag |
+| --- | --- | --- |
+| bytes in one file | 64 MiB | `--max` |
+| bytes in all | 1 GiB | `--max-total` |
+| files and directories created | 100,000 | `--max-files` |
+| directory nesting | 64 | fixed |
+| directory entries looked at | 1,000,000 | fixed |
+
+Each file is written under a temporary name (`.ntfskit-tmp-...`) in its destination directory and renamed when
+complete; a failure removes the temporary file, so no partial file is left. Files finished before a later refusal stay.
+An existing file is never overwritten without `--force`. The volume is only ever read.
+
+## Exit codes
+
+| code | meaning |
+| --- | --- |
+| 0 | ok |
+| 1 | usage error (bad or missing argument, unknown option) |
+| 2 | the volume, the path or a cap is bad (an `ntfskit::Error`, a missing path, a refusal over a limit) |
+| 3 | I/O error (the image cannot be opened or read, stdout or the output directory cannot be written) |
+
+## Feature `image` (not default)
+
+    cargo build --features image
+    ntfskit ls --vhdx disk.vhdx --partition 3 "\Windows"
+    ntfskit info --vhdx disk.vhdx                       # --partition largest is the default
+
+Reads the volume from a GPT partition of a VHDX through `vhdkit` and `diskkit` (optional path dependencies
+`../../vhdkit` and `../../diskkit`, so those two repositories must be checked out beside this one). The chain follows
+`ntfskit-realimage/tests/real_volume.rs`: GPT header at LBA 1 with 512-byte logical blocks (4Kn disks are not handled),
+`--partition N` is the Nth *used* GPT entry counted from 1, `--partition largest` the largest. `--offset` and `--length`
+do not combine with `--vhdx`. Cargo lists the two optional dependencies in `Cargo.lock` even when the feature is off;
+whether a default build still resolves without the sibling checkouts has not been checked. Without the feature,
+`--vhdx` and `--partition` are usage errors, and the default build links only `ntfskit`.
+
+## Status
+
+What exists: all five commands, `--json`, the caps, the sanitizer, the `image` feature. Tests run the built binary on
+small volume images built by hand in `tests/support` (derived from the layouts the root crate documents), including
+hostile names, a directory loop, reparse points, a 1 TiB sparse file, a run list leaving the volume, a compressed
+stream that fails on its first read, and a 70-deep directory chain; unit tests cover the sanitizer, the JSON escaping
+and the FILETIME conversion.
+
+Honest limits:
+
+- It reads one NTFS volume image, read-only. The layouts come from secondary documents (the root crate's
+  `docs/sources.md`); one real volume (512-byte sectors) has agreed with them. Everything the tests show is that the CLI
+  follows the library on derived images, not that Windows agrees.
+- No partition-table parsing without the `image` feature. 4Kn sectors are untested.
+- `--vhdx` / `--partition` were compiled and their failure paths tested, but no derived VHDX exists here, so partition
+  selection on a real disk was not exercised by the tests; the maintainer checks it by hand.
+- `stat` does not follow an `$ATTRIBUTE_LIST` into extension records for names, times or the list of named streams
+  (stream sizes do go through the list-aware reader). `extract` copies only the unnamed data stream, no timestamps,
+  no ACLs, no extended attributes. EFS-encrypted and WOF-compressed files are refused, as in the library.
+- An I/O failure in the middle of a read (exit 3 from the volume source) is mapped in code but not exercised by a test.
+- The overwrite check and the final rename are not one atomic step: a file created by someone else in between is
+  replaced on Unix and makes the rename fail on Windows.
+- Not published (`publish = false`).
+
+What is left: a derived VHDX test image for the `image` feature, `extract` of named streams as a flag, and whatever the
+owner asks for. Never planned: write, repair, format or mount commands. Read-only is a design rule.
