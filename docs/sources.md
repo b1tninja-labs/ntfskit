@@ -292,3 +292,73 @@ Record 0 is found from the boot sector; its unnamed `$DATA` runs describe the MF
 `$ATTRIBUTE_LIST` is `Unsupported` (extension records are not followed). Fix-ups use the 512-byte stride whatever the
 sector size. A continuation extent, a compressed stream and an encrypted stream are `Unsupported`. Bytes in sparse runs
 and at or past the initialized size read as zeros; a read past the real size is an error.
+
+## Second reading round (2026-12-04): system files, `$UpCase`, volume flags, compression
+
+Read through the same page-fetch tool as above (so each carries its caveat). LIBFSNTFS: the raw asciidoc was read verbatim
+from character 0 to 119,568 of 136,962 (the last part is the GFDL appendix, summarised). FLATCAP: `files/upcase.html`,
+`files/index.html`, `files/volume.html`, `concepts/collation.html`, `concepts/filename_namespace.html`.
+
+### System file record numbers (LIBFSNTFS section 3 "The metadata files"; FLATCAP `files/index.html`; the two agree)
+
+0 `$MFT`, 1 `$MFTMirr`, 2 `$LogFile`, 3 `$Volume`, 4 `$AttrDef`, **5 the root directory (".")**, 6 `$Bitmap`, 7 `$Boot`,
+8 `$BadClus`, 9 `$Secure` (`$Quota` before NTFS 3.0), 10 `$UpCase`, 11 `$Extend`, 12 to 15 in use but empty, 16 to 23 unused;
+records from 24 are ordinary files (the `$Extend` children have no fixed number in NTFS 3.x: LIBFSNTFS lists 24 to 26 and
+later numbers that vary by Windows version). FLATCAP adds that the sequence number of each system file equals its record
+number. MS-FSCC 5.3 (normative) gives the names but no numbers. **Secondary only; unverified.**
+
+### `$UpCase`
+
+LIBFSNTFS gives **no layout** (it marks `$UpCase` TODO and says only that it is the table of uppercase characters used for
+case insensitivity). FLATCAP `files/upcase.html` says it is "a 128KB file full of capital letters", with an entry for each
+character of the Unicode alphabet "used to compare and sort filenames", and its layout table shows `A` at offset 0x82.
+Everything else is **inference, not a source statement**: 2-byte little-endian entries indexed by UTF-16 code unit
+(0x82 = 2 x 0x41), 65,536 entries in 128 KiB, each entry the upper-case form. **No source says how `$I30` applies it.** Neither
+document describes the collation for file names beyond "Unicode strings, case insensitive" (collation 0x01). A reader
+built on this inference is marked as such and stays unconfirmed until a real volume shows that comparing with the table
+reproduces the on-disk index order.
+
+### Volume flags (LIBFSNTFS `$VOLUME_INFORMATION`, marked unverified in the source)
+
+12 bytes: 0 unknown (8), 8 major version, 9 minor version, 10 flags (2). Flags: 0x0001 dirty, 0x0002 resize log file, 0x0004
+upgrade on mount, 0x0008 mounted on NT4, 0x0010 delete USN underway, 0x0020 repair object ids, 0x4000 chkdsk underway,
+0x8000 modified by chkdsk. FLATCAP's `$Volume` page does not describe the dirty flag. `$Volume` is record 3.
+
+### Compression (LIBFSNTFS section 9 and the non-resident header; FLATCAP `compression.html`)
+
+Typically 16 clusters form one compression unit, each unit compressed individually; the non-resident header's compression
+unit size (offset 34 of the attribute, LIBFSNTFS 18 from the non-resident block) holds `n` for `2^n` clusters, and a value of 0 seen on XP is
+unresolved (the source suggests 16). In the run list: data runs of fewer clusters than the unit followed by a sparse run
+that pads it up to the unit mean a compressed unit; a run of the full unit length or more is stored uncompressed; a unit
+that is entirely sparse is a hole. Each compressed block starts with a 2-byte header (bits 0 to 11 compressed data size,
+bit 15 "data is compressed"; bits 12 to 14 unknown), which is the LZNT1 chunk header of [MS-XCA] 2.5. LIBFSNTFS says
+compressed files define sparse runs without the sparse attribute flag, and lists two corruption cases (a chunk header of
+0x0000; a truncated chunk) on which implementations disagreed. Windows Overlay Filter (WOF) compressed data is a different,
+reparse-point based scheme and is out of scope.
+
+### `$ATTRIBUTE_LIST` (LIBFSNTFS 6.3, re-read)
+
+The list may be resident or non-resident; record 0 may also have one. The entry's file reference names the MFT entry that
+holds (part of) the attribute; the base record reference at record offset 32 is "not set (0)" on ordinary entries. The
+term "extension record" is not used by the source.
+
+### Directory walking, attribute lists, hostile inputs (built 2026-12-04)
+
+Each item is a choice where the sources are silent; **all unverified against a real volume**.
+
+- `dir.rs`: an index record is read at `vcn * unit` for `index_record_size` bytes; the unit is the cluster when the record
+  size is at least the cluster size, else the sector. **This rule is in neither secondary document as read** and is a
+  parameter of `DirIndex::new`. Fix-ups use the 512-byte stride. The record's VCN must equal the VCN it was reached by and its
+  node's allocated size must fit the record. The walk is in order (a branch entry's sub-node, then the entry; the last entry
+  has no key and only a sub-node). The node branch flag is not cross-checked against the entries. A VCN reached twice is
+  `Corrupt`; depth over 32 is `Limit`. The exact lookup scans the tree; the ordered descent needs a comparator matching the
+  on-disk collation and can miss names otherwise. DOS-only names are not suppressed.
+- `attrlist.rs`, `Volume::stream_of`: at most 1,024 entries, 64 distinct extension records, a list value of 1 MiB. Each
+  extension record is read once, must be in use and name the base record's index; each entry for the wanted type and name
+  must carry the sequence of the record it names and find an attribute with the same type, name and id there, and a
+  non-resident entry's starting VCN must equal that attribute's first VCN. Extents are sorted by first VCN, decoded with their
+  own first VCN and must be contiguous from 0; real, initialized and allocated sizes come from the extent with first VCN 0. An
+  extension record's own list is ignored. The sequence of an extension record's base reference is not compared.
+  `Volume::stream` and `Volume::open` still refuse a record with a list.
+- Hostile inputs: `lznt1::MAX_UNIT_SIZE` = 1 MiB (a crate cap). `ntfskit-allocprobe/` is a separate crate (its own workspace)
+  with a counting allocator; it is the only place `unsafe` appears.
