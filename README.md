@@ -29,8 +29,11 @@ supports which structure and where the two disagree.
 documents (`tests/common`), so a passing test shows that the code follows the documents, not that Windows agrees with
 them. `ROADMAP.md` is the obligation matrix: a row marked `[ok]` has tests derived from the documents that were each
 shown to fail once when the behaviour was deliberately broken; a row marked `[open]` is not built or only partly built.
-Several rows (`$UpCase` case folding, path resolution, compressed streams as laid out on a volume, the end-to-end
-hive read) are still open.
+Still open: confirming any layout against a real volume (`ntfs.spec.owner-image`), settling the conflicts between the
+two documents (`ntfs.spec.implementation-check`), `$UpCase` case-insensitive index lookup (`ntfs.index.lookup`: the
+table's layout and its use for `$I30` are inferred, not documented) and the end-to-end hive read (`ntfs.consumer`).
+Path resolution and compressed streams are built, but on the same footing: derived from the secondary documents,
+unconfirmed.
 
 The one normative part is the LZNT1 decompression algorithm, [MS-XCA] section 2.5 (`src/lznt1.rs`). How NTFS arranges
 compression units around it is, again, secondary.
@@ -59,7 +62,7 @@ if let Some(stream) = vol.stream(&record, AttrType::Data, "")? {
 let stream = vol.stream_of(1, AttrType::Data, "")?;
 ```
 
-Directory listing lives in `ntfskit::dir`. Path resolution (`ntfskit::path`) is not built yet.
+Directory listing lives in `ntfskit::dir`. Path resolution and `$UpCase` case folding live in `ntfskit::path` (`resolve`, `read_file`); the `$UpCase` layout is an inference.
 
 ## Develop
 

@@ -36,9 +36,10 @@ Lower layers know nothing of higher ones.
 ### Readers (built on the structures and a source)
 
 - `volume`: `Volume` (boot sector plus the `$MFT` stream; `read_record`, `stream`, `stream_of`) and `Stream`
-  (`read_at` through resident bytes or runs).
+  (`extents`, `read_at` through resident bytes, runs and compression units), plus `mirror_report` and `volume_info`.
 - `dir`: walking and exact (case-sensitive) lookup in a directory's `$I30` index.
-- `path`: a placeholder at this commit (`$UpCase` case folding and path resolution are not built).
+- `path`: `$UpCase` loading and case folding (layout inferred), lookup (ordered descent with a scan fallback) and path
+  resolution from record 5 (`resolve`, `read_file`).
 
 ## Tests
 
