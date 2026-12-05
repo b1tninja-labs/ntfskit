@@ -7,6 +7,7 @@
 
 mod common;
 mod crafted;
+mod volimg;
 
 use ntfskit::attr::{self, AttrType};
 use ntfskit::boot::BOOT_SECTOR_SIZE;
@@ -465,5 +466,56 @@ fn core_has_no_io_and_no_unsafe() {
 }
 
 #[test]
-#[ignore = "ntfs.noio: not built (M5)"]
-fn dirty_volume_is_reported_not_replayed() {}
+fn dirty_volume_is_reported_not_replayed() {
+    use ntfskit::attr::AttrType;
+    let dirty = volimg::image_with_volume_record(&[common::resident(
+        0x70,
+        "",
+        &volimg::volume_information(3, 1, 0x4001),
+    )]);
+    let before = dirty.clone();
+    let vol = Volume::open(&dirty[..]).unwrap();
+    assert_eq!(vol.is_dirty(), Ok(true));
+    let info = vol.volume_info().unwrap();
+    assert_eq!((info.major, info.minor), (3, 1));
+    assert_eq!(info.flags.bits(), 0x4001);
+    assert!(info.flags.dirty() && info.flags.chkdsk_underway());
+    assert!(!info.flags.modified_by_chkdsk());
+    // Reporting reads the record and nothing else: the bytes are as they were, `$LogFile` (record
+    // 2) is still an ordinary record to the reader, and the volume stays readable.
+    assert_eq!(&dirty[..], &before[..]);
+    let log = vol.read_record(2).unwrap();
+    assert!(vol.stream(&log, AttrType::Data, "").unwrap().is_some());
+
+    let clean = volimg::image_with_volume_record(&[common::resident(
+        0x70,
+        "",
+        &volimg::volume_information(3, 1, 0x8000),
+    )]);
+    let vol = Volume::open(&clean[..]).unwrap();
+    assert_eq!(vol.is_dirty(), Ok(false));
+    assert!(vol.volume_flags().unwrap().modified_by_chkdsk());
+}
+
+#[test]
+fn volume_information_that_is_missing_or_short_is_an_error_not_a_guess() {
+    // The shared image's record 3 has no $VOLUME_INFORMATION.
+    let img = common::image();
+    let vol = Volume::open(&img[..]).unwrap();
+    assert!(matches!(vol.is_dirty(), Err(Error::Corrupt(_))));
+    // Eleven bytes: one short of the layout.
+    let short = volimg::image_with_volume_record(&[common::resident(0x70, "", &[0u8; 11])]);
+    let vol = Volume::open(&short[..]).unwrap();
+    assert!(matches!(vol.volume_info(), Err(Error::Corrupt(_))));
+    // Extra bytes after the twelve are tolerated.
+    let mut long = volimg::volume_information(1, 2, 1);
+    long.extend_from_slice(&[9; 4]);
+    let img = volimg::image_with_volume_record(&[common::resident(0x70, "", &long)]);
+    let vol = Volume::open(&img[..]).unwrap();
+    assert_eq!(vol.is_dirty(), Ok(true));
+    // Non-resident is not supported.
+    let nr = common::nonresident(0x70, &[0x11, 0x01, 0x10, 0x00], 0, 1024, 12, 12);
+    let img = volimg::image_with_volume_record(&[nr]);
+    let vol = Volume::open(&img[..]).unwrap();
+    assert!(matches!(vol.volume_info(), Err(Error::Unsupported(_))));
+}

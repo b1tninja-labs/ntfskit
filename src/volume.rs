@@ -22,11 +22,35 @@
 //!   VCN. A resident attribute must have exactly one such entry.
 //! - Fix-ups use the 512-byte stride ([`fixup::DEFAULT_BLOCK_SIZE`]) whatever the sector size; the
 //!   4Kn stride is an open question in `docs/sources.md`.
-//! - A stream whose first VCN is not 0 (a continuation extent), a compressed stream and an encrypted
-//!   stream are `Unsupported`.
+//! - A stream whose first VCN is not 0 (a continuation extent) and an encrypted stream are
+//!   `Unsupported`.
 //! - Bytes at or past the initialized size, and bytes in sparse runs, read as zeros. A read past the
 //!   real size is an error.
 //! - At most [`MAX_RUNS`] runs are decoded per stream.
+//!
+//! Compressed streams (row `ntfs.read.compressed`; secondary sources only, `docs/sources.md`
+//! "Compression"). The compressed flag is `0x0001`; the unit is `2^n` clusters with `n` the
+//! non-resident header's compression unit field of the extent that starts at VCN 0. Choices:
+//!
+//! - `n == 0` on a compressed attribute is `Unsupported`: the source says only that XP writes 0 and
+//!   "suggests" 16 clusters, and guessing a unit size would turn a wrong guess into silent garbage.
+//!   A unit larger than [`lznt1::MAX_UNIT_SIZE`] bytes (or a shift of 64 or more) is [`Error::Limit`].
+//! - The allocation of a compressed stream must be a whole number of units, else `Corrupt`.
+//! - Per unit, in VCN order, the unit's clusters must be real clusters first and then sparse ones.
+//!   Zero real clusters is a hole (zeros); every cluster real is stored raw; in between it is LZNT1
+//!   ([MS-XCA] 2.5) and the real clusters, concatenated, are the compressed bytes (they may be
+//!   several runs). A real cluster after a sparse one inside a unit is `Corrupt`.
+//! - A chunk header of `0x0000` ends the compressed bytes ([MS-XCA] 2.5.1.2), so a unit whose first
+//!   header is `0x0000` is zeros (the sources say implementations differ; this follows the
+//!   algorithm document). A chunk running past the unit's real clusters, or decoding past the unit
+//!   size, is `Corrupt` (not `Truncated` or `Limit`), because the volume, not the caller, is wrong.
+//! - Unit bytes at or past the initialized size read as zeros, as for any stream.
+//! - Memory: at most the compressed bytes (under one unit) plus one decoded unit, at most
+//!   [`lznt1::MAX_UNIT_SIZE`] each, whatever the length of the read.
+//! - [`Stream::extents`] refuses a compressed stream: its bytes are not a map of the volume.
+//!
+//! `$VOLUME_INFORMATION` and the `$MFTMirr` comparison are described on [`Volume::volume_info`] and
+//! [`Volume::mirror_report`].
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -36,6 +60,8 @@ use crate::attr::{self, AttrType, Attribute, Form};
 use crate::attrlist;
 use crate::boot::BootSector;
 use crate::fixup;
+use crate::le::{u8_at, u16_at};
+use crate::lznt1;
 use crate::record::FileRecord;
 use crate::runs::{self, Limits, Run};
 use crate::source::ByteSource;
@@ -56,6 +82,36 @@ pub struct Stream {
     size: u64,
     initialized: u64,
     cluster_size: u64,
+    /// Clusters per compression unit, for a compressed stream.
+    unit_clusters: Option<u64>,
+}
+
+/// What a range of a stream is made of (see [`Stream::extents`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtentKind {
+    /// Bytes on the volume, starting at byte `lcn_offset` of the source.
+    Data {
+        /// Byte offset in the source of the first byte of the extent.
+        lcn_offset: u64,
+    },
+    /// Zeros: a sparse run or bytes at or past the initialized size.
+    Zero,
+    /// Bytes of a resident value, starting at byte `start` of the value.
+    Resident {
+        /// Byte offset in the resident value.
+        start: u64,
+    },
+}
+
+/// A piece of a requested range: `len` bytes of the stream from stream byte `offset`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extent {
+    /// Stream offset of the first byte.
+    pub offset: u64,
+    /// Length in bytes; never 0.
+    pub len: u64,
+    /// Where the bytes come from.
+    pub kind: ExtentKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +125,8 @@ impl Stream {
     ///
     /// # Errors
     ///
-    /// [`Error::Unsupported`] for an encrypted, compressed or continuation-extent attribute;
+    /// [`Error::Unsupported`] for an encrypted or continuation-extent attribute or a compressed
+    /// one with a unit of 0;
     /// [`Error::Corrupt`] when the runs do not match the declared allocation or sizes.
     pub fn from_attribute(attribute: &Attribute<'_>, boot: &BootSector) -> Result<Self, Error> {
         attribute.require_readable()?;
@@ -80,6 +137,7 @@ impl Stream {
                 size: value.len() as u64,
                 initialized: value.len() as u64,
                 cluster_size,
+                unit_clusters: None,
             }),
             Form::NonResident { first_vcn, .. } => {
                 if first_vcn != 0 {
@@ -103,8 +161,10 @@ impl Stream {
     ///
     /// [`Error::Corrupt`] when there is no extent, an extent is resident, no extent starts at VCN 0,
     /// the extents are not contiguous (a gap, an overlap or a repeat), or the runs and sizes
-    /// disagree; [`Error::Unsupported`] for an encrypted or compressed extent; [`Error::Limit`]
-    /// past [`MAX_RUNS`] runs in all; errors of the run decoder.
+    /// disagree, extents differ in the compressed flag, or a compressed stream is not whole units;
+    /// [`Error::Unsupported`] for an encrypted extent or a compression unit of 0; [`Error::Limit`]
+    /// past [`MAX_RUNS`] runs in all or for a unit past [`lznt1::MAX_UNIT_SIZE`]; errors of the run
+    /// decoder.
     pub fn from_extents(attributes: &[Attribute<'_>], boot: &BootSector) -> Result<Self, Error> {
         let cluster_size = u64::from(boot.cluster_size());
         let mut extents: Vec<(&Attribute<'_>, u64, u64)> = Vec::with_capacity(attributes.len());
@@ -128,6 +188,7 @@ impl Stream {
             real,
             initialized,
             allocated,
+            compression_unit,
             ..
         } = head.form()
         else {
@@ -146,8 +207,8 @@ impl Stream {
             else {
                 return Err(Error::Corrupt("resident attribute among the extents"));
             };
-            if attribute.flags().compressed() {
-                return Err(Error::Unsupported("compressed stream"));
+            if attribute.flags().compressed() != head.flags().compressed() {
+                return Err(Error::Corrupt("extents differ in the compressed flag"));
             }
             if first_vcn != next_vcn {
                 return Err(Error::Corrupt("extents are not contiguous"));
@@ -170,11 +231,21 @@ impl Stream {
         if real > covered || allocated > covered {
             return Err(Error::Corrupt("stream larger than its runs"));
         }
+        let unit_clusters = if head.flags().compressed() {
+            let clusters = compression_unit_clusters(compression_unit, cluster_size)?;
+            if next_vcn % clusters != 0 {
+                return Err(Error::Corrupt("compressed stream is not whole units"));
+            }
+            Some(clusters)
+        } else {
+            None
+        };
         Ok(Self {
             data: Data::NonResident(all),
             size: real,
             initialized,
             cluster_size,
+            unit_clusters,
         })
     }
 
@@ -184,12 +255,43 @@ impl Stream {
         self.size
     }
 
+    /// The extents that tile `[offset, offset + len)`, in order, without allocating: the iterator
+    /// walks the run list lazily and merges neighbours of the same kind (adjacent zero pieces; data
+    /// pieces that are contiguous on the volume), so a hole of any size is one extent. Bytes in
+    /// sparse runs and at or past the initialized size are [`ExtentKind::Zero`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when the range reaches past [`size`](Self::size) (or overflows);
+    /// [`Error::Unsupported`] for a compressed stream. The iterator yields [`Error::Corrupt`] when a
+    /// cluster inside the size has no run, and ends after an error.
+    pub fn extents(&self, offset: u64, len: u64) -> Result<Extents<'_>, Error> {
+        let end = offset
+            .checked_add(len)
+            .ok_or(Error::Invalid("read range overflows"))?;
+        if end > self.size {
+            return Err(Error::Invalid("read past the end of the stream"));
+        }
+        if self.unit_clusters.is_some() {
+            return Err(Error::Unsupported("compressed stream has no byte extents"));
+        }
+        Ok(Extents {
+            stream: self,
+            pos: offset,
+            end,
+            pending: None,
+        })
+    }
+
     /// Fill `buf` with the bytes at `offset`.
+    ///
+    /// An uncompressed stream is read through [`extents`](Self::extents); see the module
+    /// documentation for how compressed units are decoded.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] when the range reaches past [`size`](Self::size); [`Error::Corrupt`] when a
-    /// cluster inside the size has no run; errors of the source.
+    /// cluster inside the size has no run or a compressed unit is malformed; errors of the source.
     pub fn read_at<S: ByteSource + ?Sized>(
         &self,
         source: &S,
@@ -202,57 +304,246 @@ impl Stream {
         if end > self.size {
             return Err(Error::Invalid("read past the end of the stream"));
         }
-        match &self.data {
-            Data::Resident(bytes) => {
-                let start = usize::try_from(offset).map_err(|_| Error::Truncated)?;
-                let stop = usize::try_from(end).map_err(|_| Error::Truncated)?;
-                buf.copy_from_slice(bytes.get(start..stop).ok_or(Error::Truncated)?);
-                Ok(())
-            }
-            Data::NonResident(list) => self.read_runs(list, source, offset, buf),
+        if let (Some(unit_clusters), Data::NonResident(list)) = (self.unit_clusters, &self.data) {
+            return self.read_compressed(list, unit_clusters, source, offset, buf);
         }
+        let mut done = 0usize;
+        for item in self.extents(offset, buf.len() as u64)? {
+            let extent = item?;
+            let len = usize::try_from(extent.len).map_err(|_| Error::Limit("read length"))?;
+            let out = buf.get_mut(done..done + len).ok_or(Error::Truncated)?;
+            match extent.kind {
+                ExtentKind::Zero => out.fill(0),
+                ExtentKind::Data { lcn_offset } => source.read_at(lcn_offset, out)?,
+                ExtentKind::Resident { start } => {
+                    let Data::Resident(bytes) = &self.data else {
+                        return Err(Error::Corrupt("resident extent of a non-resident stream"));
+                    };
+                    let start = usize::try_from(start).map_err(|_| Error::Truncated)?;
+                    out.copy_from_slice(bytes.get(start..start + len).ok_or(Error::Truncated)?);
+                }
+            }
+            done += len;
+        }
+        Ok(())
     }
 
-    fn read_runs<S: ByteSource + ?Sized>(
+    /// One piece of a non-resident range, ending at a run boundary or the initialized size.
+    fn step(&self, list: &[Run], pos: u64, end: u64) -> Result<Extent, Error> {
+        let vcn = pos / self.cluster_size;
+        let within = pos % self.cluster_size;
+        let (lcn, remaining) =
+            runs::lookup(list, vcn).ok_or(Error::Corrupt("cluster without a run"))?;
+        let run_bytes = remaining
+            .checked_mul(self.cluster_size)
+            .and_then(|b| b.checked_sub(within))
+            .ok_or(Error::Corrupt("run length overflows"))?;
+        let mut take = (end - pos).min(run_bytes);
+        // Bytes at or past the initialized size read as zeros, so a piece never straddles it.
+        let kind = match lcn {
+            Some(lcn) if pos < self.initialized => {
+                take = take.min(self.initialized - pos);
+                let lcn_offset = lcn
+                    .checked_mul(self.cluster_size)
+                    .and_then(|b| b.checked_add(within))
+                    .ok_or(Error::Corrupt("cluster offset overflows"))?;
+                ExtentKind::Data { lcn_offset }
+            }
+            _ => ExtentKind::Zero,
+        };
+        Ok(Extent {
+            offset: pos,
+            len: take,
+            kind,
+        })
+    }
+
+    /// Read bytes that must all be real clusters (no sparse run), from stream offset `pos`.
+    fn read_real<S: ByteSource + ?Sized>(
         &self,
         list: &[Run],
         source: &S,
-        offset: u64,
-        buf: &mut [u8],
+        pos: u64,
+        out: &mut [u8],
     ) -> Result<(), Error> {
-        let mut pos = offset;
         let mut done = 0usize;
-        while done < buf.len() {
-            let want = (buf.len() - done) as u64;
+        let mut pos = pos;
+        while done < out.len() {
             let vcn = pos / self.cluster_size;
             let within = pos % self.cluster_size;
             let (lcn, remaining) =
                 runs::lookup(list, vcn).ok_or(Error::Corrupt("cluster without a run"))?;
+            let lcn = lcn.ok_or(Error::Corrupt("sparse cluster inside stored bytes"))?;
             let run_bytes = remaining
                 .checked_mul(self.cluster_size)
                 .and_then(|b| b.checked_sub(within))
                 .ok_or(Error::Corrupt("run length overflows"))?;
-            let mut take = want.min(run_bytes);
-            // Bytes at or past the initialized size read as zeros, so a chunk never straddles it.
-            let zero = lcn.is_none() || pos >= self.initialized;
-            if !zero {
-                take = take.min(self.initialized - pos);
+            let take = ((out.len() - done) as u64).min(run_bytes);
+            let take_len = usize::try_from(take).map_err(|_| Error::Limit("read length"))?;
+            let at = lcn
+                .checked_mul(self.cluster_size)
+                .and_then(|b| b.checked_add(within))
+                .ok_or(Error::Corrupt("cluster offset overflows"))?;
+            let part = out.get_mut(done..done + take_len).ok_or(Error::Truncated)?;
+            source.read_at(at, part)?;
+            done += take_len;
+            pos += take;
+        }
+        Ok(())
+    }
+
+    /// Count the real clusters at the head of the unit starting at `first_vcn` (the rest of the
+    /// unit must be sparse).
+    fn unit_real_clusters(list: &[Run], first_vcn: u64, unit_clusters: u64) -> Result<u64, Error> {
+        let end = first_vcn
+            .checked_add(unit_clusters)
+            .ok_or(Error::Corrupt("unit VCN overflows"))?;
+        let (mut vcn, mut real, mut sparse_seen) = (first_vcn, 0u64, false);
+        while vcn < end {
+            let (lcn, remaining) =
+                runs::lookup(list, vcn).ok_or(Error::Corrupt("cluster without a run"))?;
+            let n = remaining.min(end - vcn);
+            if lcn.is_some() {
+                if sparse_seen {
+                    return Err(Error::Corrupt("real cluster after a sparse one in a unit"));
+                }
+                real += n;
+            } else {
+                sparse_seen = true;
             }
+            vcn += n;
+        }
+        Ok(real)
+    }
+
+    fn read_compressed<S: ByteSource + ?Sized>(
+        &self,
+        list: &[Run],
+        unit_clusters: u64,
+        source: &S,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<(), Error> {
+        // `from_extents` checked `unit_clusters * cluster_size` against `lznt1::MAX_UNIT_SIZE`.
+        let unit_bytes = unit_clusters * self.cluster_size;
+        let unit_size = usize::try_from(unit_bytes).map_err(|_| Error::Limit("unit size"))?;
+        let mut done = 0usize;
+        let mut pos = offset;
+        while done < buf.len() {
+            let unit = pos / unit_bytes;
+            let within = pos % unit_bytes;
+            let want = (buf.len() - done) as u64;
+            let take = want.min(unit_bytes - within);
             let take_len = usize::try_from(take).map_err(|_| Error::Limit("read length"))?;
             let out = buf.get_mut(done..done + take_len).ok_or(Error::Truncated)?;
-            if zero {
+            // Bytes at or past the initialized size are zeros; only the first `valid` are content.
+            let valid = usize::try_from(self.initialized.saturating_sub(pos).min(take))
+                .map_err(|_| Error::Limit("read length"))?;
+            let real = Self::unit_real_clusters(list, unit * unit_clusters, unit_clusters)?;
+            if valid == 0 || real == 0 {
                 out.fill(0);
-            } else if let Some(lcn) = lcn {
-                let at = lcn
-                    .checked_mul(self.cluster_size)
-                    .and_then(|b| b.checked_add(within))
-                    .ok_or(Error::Corrupt("cluster offset overflows"))?;
-                source.read_at(at, out)?;
+            } else if real == unit_clusters {
+                self.read_real(list, source, pos, &mut out[..valid])?;
+                out[valid..].fill(0);
+            } else {
+                let stored = usize::try_from(real * self.cluster_size)
+                    .map_err(|_| Error::Limit("unit size"))?;
+                let mut packed = vec![0u8; stored];
+                self.read_real(list, source, unit * unit_bytes, &mut packed)?;
+                let plain = lznt1::decompress_unit(&packed, unit_size).map_err(|e| match e {
+                    Error::Truncated => Error::Corrupt("compressed chunk runs past the unit"),
+                    Error::Limit("lznt1 output") => {
+                        Error::Corrupt("compressed unit decodes past the unit size")
+                    }
+                    other => other,
+                })?;
+                let from = usize::try_from(within).map_err(|_| Error::Limit("unit size"))?;
+                out[..valid].copy_from_slice(&plain[from..from + valid]);
+                out[valid..].fill(0);
             }
             done += take_len;
             pos += take;
         }
         Ok(())
+    }
+}
+
+/// The clusters of one compression unit: `2^n` for the header field `n`.
+fn compression_unit_clusters(n: u16, cluster_size: u64) -> Result<u64, Error> {
+    if n == 0 {
+        return Err(Error::Unsupported("compression unit of 0"));
+    }
+    let clusters = 1u64
+        .checked_shl(u32::from(n))
+        .ok_or(Error::Limit("compression unit size"))?;
+    let bytes = clusters
+        .checked_mul(cluster_size)
+        .ok_or(Error::Limit("compression unit size"))?;
+    if bytes > lznt1::MAX_UNIT_SIZE as u64 {
+        return Err(Error::Limit("compression unit size"));
+    }
+    Ok(clusters)
+}
+
+/// The iterator returned by [`Stream::extents`].
+#[derive(Debug)]
+pub struct Extents<'a> {
+    stream: &'a Stream,
+    pos: u64,
+    end: u64,
+    pending: Option<Result<Extent, Error>>,
+}
+
+impl Extents<'_> {
+    fn raw_step(&mut self) -> Option<Result<Extent, Error>> {
+        if self.pos >= self.end {
+            return None;
+        }
+        let piece = match &self.stream.data {
+            Data::Resident(_) => Ok(Extent {
+                offset: self.pos,
+                len: self.end - self.pos,
+                kind: ExtentKind::Resident { start: self.pos },
+            }),
+            Data::NonResident(list) => self.stream.step(list, self.pos, self.end),
+        };
+        match &piece {
+            Ok(extent) => self.pos += extent.len,
+            Err(_) => self.pos = self.end,
+        }
+        Some(piece)
+    }
+}
+
+impl Iterator for Extents<'_> {
+    type Item = Result<Extent, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut current = match self.pending.take() {
+            Some(item) => item,
+            None => self.raw_step()?,
+        };
+        while let Ok(extent) = &mut current {
+            match self.raw_step() {
+                Some(Ok(next)) if merges(extent, &next) => extent.len += next.len,
+                other => {
+                    self.pending = other;
+                    break;
+                }
+            }
+        }
+        Some(current)
+    }
+}
+
+/// Whether `next` continues `extent` without a visible seam.
+fn merges(extent: &Extent, next: &Extent) -> bool {
+    match (extent.kind, next.kind) {
+        (ExtentKind::Zero, ExtentKind::Zero) => true,
+        (ExtentKind::Data { lcn_offset }, ExtentKind::Data { lcn_offset: n }) => {
+            lcn_offset.checked_add(extent.len) == Some(n)
+        }
+        _ => false,
     }
 }
 
@@ -458,6 +749,209 @@ impl<S: ByteSource> Volume<S> {
     pub const fn mft(&self) -> &Stream {
         &self.mft
     }
+
+    /// Compare the first [`MIRROR_RECORDS`] records of `$MFT` (or as many as the MFT holds) with
+    /// the copy at the boot sector's mirror cluster, after fix-ups. Never an error: whatever goes
+    /// wrong for a record is that record's [`MirrorState`], so a damaged mirror is a finding and
+    /// not a failure to open. The mirror is read straight from the source, as a contiguous run of
+    /// records at [`BootSector::mft_mirror_offset`] (the mirror has no record of its own that is
+    /// consulted); nothing is written or repaired.
+    #[must_use]
+    pub fn mirror_report(&self) -> MirrorReport {
+        let record_size = u64::from(self.boot.mft_record_size());
+        let held = self.mft.size().checked_div(record_size).unwrap_or(0);
+        let count = held.min(MIRROR_RECORDS);
+        let mut states = Vec::new();
+        for index in 0..count {
+            states.push(self.compare_mirror_record(index, record_size));
+        }
+        MirrorReport { states }
+    }
+
+    fn compare_mirror_record(&self, index: u64, record_size: u64) -> MirrorState {
+        let Ok(size) = usize::try_from(record_size) else {
+            return MirrorState::MftUnreadable(Error::Limit("record"));
+        };
+        let mut raw = vec![0u8; size];
+        let mft = self
+            .mft
+            .read_at(&self.source, index * record_size, &mut raw)
+            .and_then(|()| FileRecord::parse(&raw, fixup::DEFAULT_BLOCK_SIZE));
+        let mft = match mft {
+            Ok(record) => record,
+            Err(e) => return MirrorState::MftUnreadable(e),
+        };
+        let at = self
+            .boot
+            .mft_mirror_offset()
+            .checked_add(index * record_size);
+        let mirror = at
+            .ok_or(Error::Invalid("mirror offset overflows"))
+            .and_then(|at| {
+                self.source.read_at(at, &mut raw)?;
+                FileRecord::parse(&raw, fixup::DEFAULT_BLOCK_SIZE)
+            });
+        match mirror {
+            Ok(copy) if without_usa(&copy) == without_usa(&mft) => MirrorState::Same,
+            Ok(_) => MirrorState::Differs,
+            Err(e) => MirrorState::MirrorUnreadable(e),
+        }
+    }
+
+    /// The `$VOLUME_INFORMATION` (type `0x70`) of record [`VOLUME_RECORD`] (`$Volume`). Report only:
+    /// nothing is replayed or repaired, whatever the flags say.
+    ///
+    /// # Errors
+    ///
+    /// Errors of [`read_record`](Self::read_record); [`Error::Corrupt`] when the record is not in
+    /// use, has no such attribute or its value is under 12 bytes; [`Error::Unsupported`] when the
+    /// attribute is non-resident.
+    pub fn volume_info(&self) -> Result<VolumeInfo, Error> {
+        let record = self.read_record(VOLUME_RECORD)?;
+        if !record.in_use() {
+            return Err(Error::Corrupt("$Volume record is not in use"));
+        }
+        for item in attr::walk(record.attributes_region()) {
+            let attribute = item?;
+            if attribute.attr_type() != AttrType::VolumeInformation {
+                continue;
+            }
+            let Form::Resident { value, .. } = attribute.form() else {
+                return Err(Error::Unsupported("non-resident $VOLUME_INFORMATION"));
+            };
+            let major =
+                u8_at(value, 8).map_err(|_| Error::Corrupt("$VOLUME_INFORMATION is short"))?;
+            let minor =
+                u8_at(value, 9).map_err(|_| Error::Corrupt("$VOLUME_INFORMATION is short"))?;
+            let flags =
+                u16_at(value, 10).map_err(|_| Error::Corrupt("$VOLUME_INFORMATION is short"))?;
+            return Ok(VolumeInfo {
+                major,
+                minor,
+                flags: VolumeFlags(flags),
+            });
+        }
+        Err(Error::Corrupt("$Volume has no $VOLUME_INFORMATION"))
+    }
+
+    /// The volume flags of [`volume_info`](Self::volume_info).
+    ///
+    /// # Errors
+    ///
+    /// As [`volume_info`](Self::volume_info).
+    pub fn volume_flags(&self) -> Result<VolumeFlags, Error> {
+        self.volume_info().map(|info| info.flags)
+    }
+
+    /// Whether the dirty flag (`0x0001`) is set. The crate never replays `$LogFile`; a caller that
+    /// wants a consistent view of a dirty volume must repair it elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// As [`volume_info`](Self::volume_info).
+    pub fn is_dirty(&self) -> Result<bool, Error> {
+        self.volume_flags().map(VolumeFlags::dirty)
+    }
+}
+
+/// The fixed-up record with its update sequence array (offset and count from the header, already
+/// validated by `FileRecord::parse`) zeroed: the sequence number is a property of the write, not of
+/// the record's content, so two copies written with different numbers still compare equal.
+fn without_usa(record: &FileRecord) -> Vec<u8> {
+    let mut bytes = record.bytes().to_vec();
+    let at = bytes
+        .get(4..6)
+        .map_or(0, |b| usize::from(u16::from_le_bytes([b[0], b[1]])));
+    let count = bytes
+        .get(6..8)
+        .map_or(0, |b| usize::from(u16::from_le_bytes([b[0], b[1]])));
+    if let Some(array) = bytes.get_mut(at..at + 2 * count) {
+        array.fill(0);
+    }
+    bytes
+}
+
+/// Records compared by [`Volume::mirror_report`] (the mirror holds the first four records; secondary
+/// sources only, see `docs/sources.md`).
+pub const MIRROR_RECORDS: u64 = 4;
+
+/// The record number of `$Volume` (secondary sources only, `docs/sources.md` "System file record
+/// numbers").
+pub const VOLUME_RECORD: u64 = 3;
+
+/// What comparing one record of `$MFT` with its mirror found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MirrorState {
+    /// Equal after fix-ups.
+    Same,
+    /// Both parse and differ.
+    Differs,
+    /// The `$MFT` record could not be read or parsed.
+    MftUnreadable(Error),
+    /// The mirror record could not be read or parsed (a zeroed or missing mirror lands here).
+    MirrorUnreadable(Error),
+}
+
+/// The result of [`Volume::mirror_report`]: one state per compared record, in record order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirrorReport {
+    states: Vec<MirrorState>,
+}
+
+impl MirrorReport {
+    /// The state of each compared record.
+    #[must_use]
+    pub fn states(&self) -> &[MirrorState] {
+        &self.states
+    }
+
+    /// Whether any record is not [`MirrorState::Same`]. An empty report (an MFT of no whole
+    /// record) is not a difference.
+    #[must_use]
+    pub fn differs(&self) -> bool {
+        self.states.iter().any(|s| *s != MirrorState::Same)
+    }
+}
+
+/// The flag bits of `$VOLUME_INFORMATION` (secondary source, marked unverified there).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeFlags(pub u16);
+
+impl VolumeFlags {
+    /// The raw field.
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// `0x0001`: the volume is dirty.
+    #[must_use]
+    pub const fn dirty(self) -> bool {
+        self.0 & 0x0001 != 0
+    }
+
+    /// `0x4000`: chkdsk is underway.
+    #[must_use]
+    pub const fn chkdsk_underway(self) -> bool {
+        self.0 & 0x4000 != 0
+    }
+
+    /// `0x8000`: modified by chkdsk.
+    #[must_use]
+    pub const fn modified_by_chkdsk(self) -> bool {
+        self.0 & 0x8000 != 0
+    }
+}
+
+/// The version and flags of `$VOLUME_INFORMATION` (12 bytes: 8 unknown, major, minor, flags).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeInfo {
+    /// Major NTFS version (offset 8).
+    pub major: u8,
+    /// Minor NTFS version (offset 9).
+    pub minor: u8,
+    /// The flags (offset 10).
+    pub flags: VolumeFlags,
 }
 
 /// The `$ATTRIBUTE_LIST` attribute of `record`, if any; two of them are corrupt.
