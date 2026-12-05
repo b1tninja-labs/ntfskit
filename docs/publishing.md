@@ -40,7 +40,7 @@ none of their files (nor `.claude/` nor `.github/`) ship inside the `ntfskit` pa
 1. Check the name is still free: a public lookup, `https://crates.io/api/v1/crates/ntfskit` answers 404 when free
    (`diskkit/PLAN.md` recorded it free on 2026-12-04; names are first come).
 2. Make `Cargo.toml` publishable. Already set: `description`, `license` (Apache-2.0), `repository`, `readme`, `keywords`
-   (five), `categories`, `version`, `rust-version` (1.85), `exclude`. **Remove `publish = false` only when the owner says
+   (five), `categories`, `version`, `rust-version` (1.85), `include`. **Remove `publish = false` only when the owner says
    to publish.** Path dependencies: the root crate has none (its dev-dependencies are none either); the extra crates
    are not published.
 3. Re-run the package check (below) and read the list.
