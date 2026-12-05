@@ -377,3 +377,66 @@ Choices, all unverified against a real volume:
 - The hostile sweeps now also run `stream_of`, directory listing and lookup, and path resolution over bit flips and
   truncation of the directory, wide-directory, attribute-list and path images; the crafted table covers the attribute-list
   size cap (1 MiB), the extension-record cap (64) and the index-root cap (64 KiB).
+
+## Real-volume check (2026-12-05)
+
+**First real volume read.** One Windows Server 2025 Datacenter evaluation image (build 26100.1742, dynamic VHDX, 64 GiB
+virtual, 512-byte logical sectors; a GPT disk whose largest partition is the Windows NTFS volume, 133,545,755 sectors).
+The file was opened read-only through positioned reads, never mounted or written, never copied; no file name or content is
+stored in the repository or printed (the tests print structure counts and one four-byte signature check). The chain is
+`vhdkit` (VHDX) -> `diskkit` (GPT) -> `ntfskit` -> the first bytes of `\Windows\System32\config\SYSTEM`, which read
+`regf`. The harness is `ntfskit-realimage/` (its own workspace, env-gated by `NTFSKIT_REAL_IMAGE`, needs sibling
+checkouts of `vhdkit` and `diskkit`; not part of the root gates). Survey over all 112,896 MFT records. **This is one
+volume, written by one Windows version, 512-byte sectors only.**
+
+### Confirmed by the real bytes
+
+- **Boot sector.** OEM id `NTFS    `, jump `eb 52 90`, media descriptor 0xF8, bytes per sector 512, sectors per cluster 8,
+  record-size byte 0xF6 (1,024 bytes) with the three bytes after it zero, index-record-size byte 1 with three zero bytes
+  after it, checksum field zero, signature `55 aa`. `total_sectors` is one less than the partition's sector count, so it
+  excludes the backup boot sector (the choice recorded in "Build notes" is right). The MFT is at cluster 786,432 and the
+  mirror at cluster 2.
+- **The system-file record numbers** (LIBFSNTFS section 3, FLATCAP `files/index.html`): record 5 is the root directory with
+  `$INDEX_ROOT`/`$INDEX_ALLOCATION`, record 3 carries `$VOLUME_NAME` and `$VOLUME_INFORMATION` (version 3.1, flags 0),
+  record 9 has an `$ATTRIBUTE_LIST`-bearing index file, record 10 is `$UpCase`.
+- **File record.** Update sequence array at 0x30 with count 3 on 1,024-byte records over 512-byte sectors (blocks + 1)
+  and first attribute offset 0x38 on all 112,720 records that parse; the other 176 fail the `FILE` signature check (not
+  examined further). Flag bits seen: 0x01, 0x02, and 0x04/0x08 on a few records (below).
+- **`$MFTMirr`**: the first four records equal the mirror's (after fix-ups, update sequence array masked).
+- **`$STANDARD_INFORMATION`** values are 72 bytes on 109,193 attributes and 48 bytes on 5 (the system files), matching
+  FLATCAP's 48 and 72.
+- **`$FILE_NAME`** namespaces 0 to 3 all occur (POSIX 42,723; Win32 84,855; DOS 84,854; Win32 and DOS 19,064).
+- **Attribute list.** 3,512 `$ATTRIBUTE_LIST` attributes (3,474 resident, 38 non-resident) and 3,522 records with a
+  non-zero base reference; streams assembled through lists read correctly, including the two compressed streams below.
+- **Index structures.** `$INDEX_ROOT` value of the root directory: indexed type 0x30, collation 1, record size 4,096,
+  clusters-per-record word `01 00 00 00`, node header at byte 16 with first-entry offset 0x10, total 0x28, allocated 0x28
+  (so offsets are relative to the node header start), node flags word 1 (branch); the last entry has flags word 3
+  (sub-node and last) and no key. A 4,352-entry directory (`\Windows\System32`) walks through its `$INDEX_ALLOCATION`
+  records with the VCN unit equal to the cluster (record size 4,096 = cluster size), fix-ups at the 512-byte stride
+  applying cleanly.
+- **`$UpCase`**: record 10's `$DATA` is exactly 131,072 bytes; read as 2-byte little-endian entries indexed by UTF-16 code
+  unit it maps `a` to `A`, `z` to `Z`, `é` (0xE9) to 0xC9, `α` (0x3B1) to 0x391 and leaves 0x7FFF and 0xFFFF alone. **Folding
+  each unit through it and comparing unit by unit reproduces the on-disk order of the 4,352 entries of `System32`
+  exactly (0 out-of-order pairs); plain binary comparison does not (723 out-of-order pairs).** So the inferred layout and
+  its use for `$I30` ordering are confirmed on this directory.
+- **Compression.** Two non-resident `$DATA` attributes carry the compressed flag (0x0001), both with compression-unit
+  field 4 (2^4 = 16 clusters) and the total-allocated field (offset 64) present; both belong to files of 11,403,843 bytes
+  reached through attribute lists, and the first 4 MiB of each decodes without error. The other 71,029 non-resident
+  attributes have unit field 0. No resident attribute has the compressed or sparse flag (16,189 resident `$DATA`, all flags
+  0): this neither supports nor contradicts the lenient choice.
+- **Type codes** observed: 0x10, 0x20, 0x30, 0x50, 0x60, 0x70, 0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0x100; no 0x40
+  appears.
+
+### Conflicts between the secondary documents, and what the real volume says
+
+- Boot record size: one byte (LIBFSNTFS) versus four (FLATCAP): **not distinguished**, the three following bytes are zero.
+  Same for the index-root clusters-per-record word, the node flags and the entry flags (all zero beyond the low byte);
+  the reader that masks to the low byte is correct either way.
+- Flag 0x08 of the record header ("view index" versus "special index"): records 9, 24, 25 and 26 carry it, all
+  non-directory index files; both names fit. Flag 0x04 ("in `$Extend`" versus "extension"): records 24 to 26, 28 and 29
+  carry it, record 27 (also in the `$Extend` range) does not, so **"in `$Extend`" is not a clean reading and neither name is
+  settled**; the crate keeps the neutral raw-bit names.
+- Fix-up count (LIBFSNTFS "more values than sectors"): never more than blocks + 1 here.
+- **Still unsettled** (not testable on this volume): the fix-up stride on 4Kn sectors; the sub-node VCN unit for an index
+  record smaller than a cluster; whether Windows writes the compressed flag on a resident header; how the volume dirty
+  flag looks when set (this volume is clean); `$LogFile` content; WOF.

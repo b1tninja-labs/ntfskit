@@ -5,7 +5,9 @@ read a registry hive from a Windows VM image (`vhdkit` -> `diskkit` -> `ntfskit`
 layout and owner decisions are in `D:\code\diskkit\PLAN.md`. Read `docs/layout.md` before adding modules,
 `docs/sources.md` for what the specification spine is (and is not) and `ROADMAP.md` for the obligation matrix. M0 (documents) is done and
 the parsers for M1 to M3 exist (boot, record, fix-ups, attributes, runs, index nodes, LZNT1, `volume`), built from the secondary
-sources with derived vectors only; no real volume has been read, and `ROADMAP.md` says which rows are `[ok]` and which are open.
+sources with derived vectors; one real Windows volume was read on 2026-12-05 through `ntfskit-realimage/` (an env-gated harness with its own
+workspace, needs sibling `vhdkit` and `diskkit` checkouts; it reads read-only, never copies or prints file contents) and
+`docs/sources.md` "Real-volume check" says which layouts it confirmed. `ROADMAP.md` says which rows are `[ok]` and which are open.
 
 ## Commands
 
@@ -30,8 +32,8 @@ Run these from this directory; all four must pass before a change is done.
   secondary documentation (libfsntfs, Linux-NTFS), and its `ROADMAP.md` row says `[secondary]`. Never state an offset,
   size, type code or record number from memory, and never cite a secondary document as if it were normative: cite its
   id and section from `docs/sources.md` in the same change as the row that uses it.
-- No layout row is "confirmed" until a real volume has been read (`ntfs.spec.owner-image`); until then a vector is
-  derived from the secondary text and the test says so. The secondary documents disagree in places (`docs/sources.md`,
+- A layout is "confirmed" only where `docs/sources.md` "Real-volume check" says a real volume showed it (one volume, 512-byte
+  sectors so far); everything else is derived from the secondary text and its test says so. The secondary documents disagree in places (`docs/sources.md`,
   "Reading notes"): settle a conflict by observation, record the answer there, never by picking one silently.
 - Third-party NTFS implementations (NTFS-3G, Linux `fs/ntfs3`, libfsntfs code) may be read to resolve a doubt, with the
   file and the finding recorded in `docs/sources.md`; they are never wrapped, linked or copied from. The format documents

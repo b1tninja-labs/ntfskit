@@ -14,7 +14,7 @@ it sizes an allocation or a loop.
 - It does not replay `$LogFile`: a volume that was not cleanly unmounted is read as it is on disk.
 - It does not decrypt EFS: an encrypted stream is reported and its content is refused.
 - It does not read WOF-compressed files.
-- It has not been validated against a real volume (see below).
+- It has been checked against one real volume only (see below); 4Kn sectors are untested.
 
 ## Status: read this before relying on it
 
@@ -25,13 +25,16 @@ by observation: the libfsntfs documentation by Joachim Metz and the Linux-NTFS d
 GFDL. Facts (offsets, widths, codes) are used; their prose is not copied. `docs/sources.md` records which document
 supports which structure and where the two disagree.
 
-**Nothing has been confirmed against a real volume yet.** All tests run on small images built by hand from those
-documents (`tests/common`), so a passing test shows that the code follows the documents, not that Windows agrees with
-them. `ROADMAP.md` is the obligation matrix: a row marked `[ok]` has tests derived from the documents that were each
+**Only one real volume has been read so far** (a Windows Server 2025 evaluation image, 512-byte sectors; see
+`docs/sources.md`, "Real-volume check"): it agreed with the documents wherever it was checked, and the checks live in the
+env-gated harness `ntfskit-realimage/`. The unit and integration tests run on small images built by hand from the
+documents (`tests/common`), so a passing test there shows that the code follows the documents, not that Windows agrees
+with them. `ROADMAP.md` is the obligation matrix: a row marked `[ok]` has tests derived from the documents that were each
 shown to fail once when the behaviour was deliberately broken; a row marked `[open]` is not built or only partly built.
-Still open: confirming any layout against a real volume (`ntfs.spec.owner-image`), settling the conflicts between the
-two documents (`ntfs.spec.implementation-check`), `$UpCase` case-insensitive index lookup (`ntfs.index.lookup`: the
-table's layout and its use for `$I30` are inferred, not documented) and the end-to-end hive read (`ntfs.consumer`).
+Still open: the remaining unverified layouts (4Kn sectors, small index records, a resident compressed flag:
+`ntfs.spec.owner-image`), the conflicts between the two documents that the real volume did not settle
+(`ntfs.spec.implementation-check`) and parsing the hive end to end with `winhive` (`ntfs.consumer`; the hive's `regf`
+signature is reached).
 Path resolution and compressed streams are built, but on the same footing: derived from the secondary documents,
 unconfirmed.
 

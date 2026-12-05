@@ -1,0 +1,24 @@
+[package]
+name = "ntfskit-realimage"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Test-only: reads a real Windows VHDX (vhdkit -> diskkit GPT -> ntfskit) to check ntfskit's layouts against a real volume. Env-gated; not part of the ntfskit gates."
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace root, so the root gates never build it (it needs sibling checkouts of vhdkit and diskkit).
+[workspace]
+
+[dev-dependencies]
+ntfskit = { path = ".." }
+vhdkit = { path = "../../vhdkit" }
+diskkit = { path = "../../diskkit" }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
