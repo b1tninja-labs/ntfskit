@@ -11,8 +11,13 @@ keywords = ["ntfs", "filesystem", "forensics", "no-std", "parser"]
 categories = ["filesystem", "parser-implementations", "no-std"]
 # Keep private: publishing (and confirming the name is free: python names.py --crates ntfskit) is the owner's decision.
 publish = false
-# The three separate crates (their own workspaces) and local agent state never ship with this one.
-exclude = ["/ntfskit-allocprobe/", "/ntfskit-realimage/", "/ntfskit-cli/", "/.claude/", "/.github/"]
+# An allow-list, so nothing new ships by accident (the extra crates, `.github/`, `.claude/` and the agent
+# instructions `AGENTS.md` are not shipped).
+include = [
+    "src/**", "tests/**", "examples/**", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "PLAN.md",
+    "ROADMAP.md", "docs/layout.md", "docs/msrv.md", "docs/sources.md", "docs/publishing.md",
+    "clippy.toml", "rustfmt.toml", "rust-toolchain.toml",
+]
 
 [lints.rust]
 unsafe_code = "forbid"

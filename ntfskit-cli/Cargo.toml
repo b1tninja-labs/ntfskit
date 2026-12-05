@@ -3,9 +3,17 @@ name = "ntfskit-cli"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Command-line front end of ntfskit: info, ls and cat on one NTFS volume image, read-only."
+description = "Read-only command-line front end of ntfskit: info, ls, stat, cat and extract on an NTFS volume image, with JSON output."
 license = "Apache-2.0"
 readme = "README.md"
+repository = "https://github.com/b1tninja-labs/ntfskit"
+keywords = ["ntfs", "filesystem", "forensics", "cli", "disk-image"]
+categories = ["command-line-utilities", "filesystem"]
+# An allow-list, so nothing new ships by accident.
+include = [
+    "src/**", "tests/**", "README.md", "LICENSE", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml",
+]
+# Keep private: publishing is the owner's decision (docs/publishing.md in the repository root).
 publish = false
 
 [[bin]]
@@ -16,10 +24,10 @@ path = "src/main.rs"
 [workspace]
 
 [dependencies]
-ntfskit = { path = ".." }
+ntfskit = { path = "..", version = "0.1.0" }
 # Only with `--features image`; these are sibling checkouts of the ntfskit repository.
-vhdkit = { path = "../../vhdkit", optional = true }
-diskkit = { path = "../../diskkit", optional = true }
+vhdkit = { path = "../../vhdkit", version = "0.1.0", optional = true }
+diskkit = { path = "../../diskkit", version = "0.1.0", optional = true }
 
 [features]
 default = []

@@ -24,7 +24,7 @@ repository owner, the repository name, the workflow file name and, optionally, a
 | `ntfskit-cli` | `ntfskit-cli/` (when merged) | **Later, owner's decision.** See "The CLI". |
 
 Each of the three extra crates is its own workspace root (an empty `[workspace]` table), so the root crate's gates never
-build them and `cargo publish -p ntfskit` cannot pick them up. The root `Cargo.toml` also lists them in `exclude`, so
+build them and `cargo publish -p ntfskit` cannot pick them up. The root `Cargo.toml` uses an `include` allow-list, so
 none of their files (nor `.claude/` nor `.github/`) ship inside the `ntfskit` package.
 
 ## Prerequisites (from the crates.io page)
@@ -51,16 +51,34 @@ none of their files (nor `.claude/` nor `.github/`) ship inside the `ntfskit` pa
    rule. This is the human gate before any release.
 7. Revoke the first API token on crates.io once Trusted Publishing works.
 
-## What would ship (checked 2026-12-05)
+## Path dependencies (done 2026-12-05)
 
-`cargo package -p ntfskit --allow-dirty` (a local package and verify build; nothing is uploaded) packaged 57 files,
-527 KiB (141 KiB compressed), and built from the tarball. `cargo publish --dry-run` is **not** the check here: it refuses a
-crate with `publish = false`. The list is: the license and config files (`Cargo.toml`, `Cargo.lock`, `LICENSE`,
-`clippy.toml`, `rustfmt.toml`, `rust-toolchain.toml`, `.gitignore`), `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`,
-`AGENTS.md`, `PLAN.md`, `ROADMAP.md`, `docs/*.md`, `examples/read_file.rs`, all of `src/`, and all of `tests/` (the derived
-image builders, `tests/crafted/`, `tests/volimg/`, the test files). Not in it, by construction: any disk image, anything
-extracted from the Windows image, any capture, anything from `D:\hyperv`, `.claude/`, `.github/`, and the three extra
-crates (and `target/`). The repository holds no such file at all (checked with a search of tracked files).
+- `ntfskit` (root): no dependencies at all.
+- `ntfskit-cli`: `ntfskit = { path = "..", version = "0.1.0" }`, and the optional `image` feature's
+  `vhdkit = { path = "../../vhdkit", version = "0.1.0", optional = true }` and `diskkit = { path = "../../diskkit",
+  version = "0.1.0", optional = true }`. Cargo drops `path` on publish and uses `version`.
+- `ntfskit-allocprobe` and `ntfskit-realimage` are never published; their path dependencies stay.
+
+Publish order: `ntfskit`, then (after the index shows it) `ntfskit-cli`. The CLI also needs `vhdkit` and `diskkit` on
+crates.io, because crates.io requires **every** dependency of a published crate, optional ones included, to be on the
+registry. Either publish those two first or drop the `image` feature from the CLI before publishing it.
+
+## `cargo package` results (2026-12-05)
+
+- `ntfskit`: `cargo package -p ntfskit --allow-dirty` packaged 54 files (530 KiB, 142 KiB compressed) and **verified**
+  (it compiled the extracted crate). `Cargo.toml` carries an `include` allow-list, so a new file never ships by accident.
+  Shipped: `src/**`, `tests/**`, `examples/**`, `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `LICENSE`, `PLAN.md`,
+  `ROADMAP.md`, `docs/layout.md`, `docs/msrv.md`, `docs/sources.md`, `docs/publishing.md` and the tool configuration, plus
+  `Cargo.toml`, `Cargo.lock` and cargo's own metadata. Not shipped: `AGENTS.md`, `.github/`, `.claude/`, `target/`, and the
+  three extra crates. No disk image, capture, file extracted from the Windows image, credential or anything from
+  `D:\hyperv` is in the repository or in the list (the tests build their images in code; the real-volume harness reads a
+  file named by an environment variable that is not stored anywhere).
+- `ntfskit-cli`: `cargo package --list` is clean (`Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `src/*.rs`,
+  `tests/*.rs`, `tests/support/mod.rs`, tool configuration). `cargo package` itself **cannot verify yet**: it resolves
+  `ntfskit` (and the optional `vhdkit`, `diskkit`) from the crates.io index, and none is published. A default build of the
+  CLI in a clone without the sibling checkouts fails for the same reason; CI therefore does not build the CLI yet.
+
+`cargo publish --dry-run` was not run: it refuses a crate with `publish = false`, and a real publish is the owner's act.
 
 Two items for the owner to look at before the first publish:
 
@@ -84,13 +102,10 @@ The workflow pins each action to a commit, copied from rdpkit's `release.yml` (w
 `actions/checkout` v6, `dtolnay/rust-toolchain` (stable) and `rust-lang/crates-io-auth-action` v1.0.6. Not
 re-verified here. `ci.yml` still uses floating tags; pin them the same way when `ci` is next edited.
 
-## The CLI
+## ntfskit-cli
 
-`ntfskit-cli` (a separate crate, binary `ntfskit`) depends on `ntfskit` by path (`..`) and, behind the non-default `image`
-feature, on `vhdkit` and `diskkit` by path (`../../vhdkit`, `../../diskkit`), none of which is published. To publish it:
-(1) publish `ntfskit` first; (2) change its `ntfskit` dependency to `ntfskit = { version = "0.1", path = ".." }` (cargo
-uses the version when publishing); (3) drop the `image` feature, or publish `vhdkit` and `diskkit` first and give them
-versions the same way, because a published crate cannot have a path-only dependency; (4) add a second step
-`cargo publish -p ntfskit-cli` after the `ntfskit` step in `release.yml` and register the CLI as its own crates.io
-crate with its own Trusted Publisher entry. Do not do any of this until the owner decides; nothing here changes the
-path dependencies.
+A separate crate (own workspace, binary `ntfskit`), published second with `cargo publish --manifest-path
+ntfskit-cli/Cargo.toml` (as in `release.yml`; `-p` does not apply across workspaces). Blocked until: (1) `ntfskit` 0.1.0 is
+on crates.io; (2) `vhdkit` and `diskkit` are on crates.io, or the `image` feature and its two optional dependencies are
+removed from `ntfskit-cli/Cargo.toml`; (3) the owner registers the CLI as its own crate on crates.io (first publish with an
+API token, then its own Trusted Publisher entry for repository `ntfskit`, workflow `release.yml`, environment `release`).
