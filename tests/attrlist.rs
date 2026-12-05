@@ -405,6 +405,24 @@ fn a_stream_without_an_extent_at_vcn_zero_is_corrupt() {
 }
 
 #[test]
+fn extents_listed_out_of_order_are_put_in_vcn_order() {
+    let mut v = list_entry(0x80, 2, fileref(LIST_EXT, 1), EXT_EXTENT_ID, "");
+    v.extend(list_entry(
+        0x80,
+        0,
+        fileref(LIST_BASE, 1),
+        BASE_EXTENT_ID,
+        "",
+    ));
+    let cfg = ListCfg {
+        list_value: Some(v),
+        ..ListCfg::default()
+    };
+    let img = common::list_image(&cfg);
+    assert_eq!(read_all(&img), common::expected_list_stream(&img));
+}
+
+#[test]
 fn sizes_come_from_the_first_extent_and_must_fit_the_runs() {
     // Shrink the second extent to one cluster (VCN 2 only): the five-cluster size no longer fits
     // the three clusters of runs.
