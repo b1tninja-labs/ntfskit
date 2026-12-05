@@ -9,8 +9,8 @@ readme = "README.md"
 repository = "https://github.com/b1tninja-labs/ntfskit"
 keywords = ["ntfs", "filesystem", "forensics", "no-std", "parser"]
 categories = ["filesystem", "parser-implementations", "no-std"]
-# Keep private: publishing (and confirming the name is free: python names.py --crates ntfskit) is the owner's decision.
-publish = false
+# `publish = false` was removed on 2026-12-05 at the owner's instruction (first publish of the library only; the
+# extra crates `ntfskit-allocprobe`, `ntfskit-realimage` and `ntfskit-cli` keep their own settings).
 # An allow-list, so nothing new ships by accident (the extra crates, `.github/`, `.claude/` and the agent
 # instructions `AGENTS.md` are not shipped).
 include = [
