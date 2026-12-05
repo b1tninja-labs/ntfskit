@@ -46,8 +46,8 @@ The API is not stable.
 ## Usage
 
 The example below is `examples/read_file.rs`: it is compiled with the crate's examples and run against a derived image by
-`tests/readme.rs`, which also checks that this README shows it verbatim. For a command-line tool see `ntfskit-cli/`
-(a separate crate, so this one keeps no I/O).
+`tests/readme.rs`, which also checks that this README shows it verbatim. For a command-line tool (`info`, `ls`, `stat`, `cat`, `extract`, `--json`) see `ntfskit-cli/`
+(a separate crate, so this one keeps no I/O; plan and status in `ROADMAP.md`).
 
 ```rust
 //! Read one file out of a raw NTFS volume image.
