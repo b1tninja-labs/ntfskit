@@ -362,3 +362,18 @@ Each item is a choice where the sources are silent; **all unverified against a r
   `Volume::stream` and `Volume::open` still refuse a record with a list.
 - Hostile inputs: `lznt1::MAX_UNIT_SIZE` = 1 MiB (a crate cap). `ntfskit-allocprobe/` is a separate crate (its own workspace)
   with a counting allocator; it is the only place `unsafe` appears.
+
+### Review fixes (2026-12-04, after an independent read of the code)
+
+Choices, all unverified against a real volume:
+
+- The sub-node VCN unit of a directory index is the cluster when the index record is at least a cluster, otherwise a fixed
+  512 bytes (`fixup::DEFAULT_BLOCK_SIZE`), not the volume's bytes per sector. **No recorded source says this rule.**
+- A resident attribute carrying the compressed (0x0001) or sparse (0x8000) flag is accepted and its flags exposed; a
+  resident value is never decompressed. FLATCAP says only non-resident `$DATA` is compressed; whether Windows writes the
+  flag on a resident header (a reviewer's unconfirmed recollection) needs a real image.
+- `Volume::stream` and `stream_of` refuse a record that is not in use; `stream_of` and `stream_of_ref` refuse an extension
+  record (base reference index not 0); `stream_of_ref` refuses a stale sequence number.
+- The hostile sweeps now also run `stream_of`, directory listing and lookup, and path resolution over bit flips and
+  truncation of the directory, wide-directory, attribute-list and path images; the crafted table covers the attribute-list
+  size cap (1 MiB), the extension-record cap (64) and the index-root cap (64 KiB).
