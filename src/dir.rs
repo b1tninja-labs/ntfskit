@@ -448,7 +448,8 @@ pub struct Directory<'v, S: ByteSource> {
 }
 
 impl<'v, S: ByteSource> Directory<'v, S> {
-    /// Open the directory in MFT record `index`.
+    /// Open the directory in MFT record `index`. The root and the allocation are found through the
+    /// record's `$ATTRIBUTE_LIST` when it has one (see [`Volume::stream_of`]).
     ///
     /// # Errors
     ///
@@ -463,8 +464,10 @@ impl<'v, S: ByteSource> Directory<'v, S> {
         if !record.is_directory() {
             return Err(Error::Invalid("record is not a directory"));
         }
+        // List-aware: a directory whose index allocation (or root) spilled into an extension record
+        // is found through its `$ATTRIBUTE_LIST`, as `Volume::stream_of` does for any other stream.
         let root_stream = volume
-            .stream(&record, AttrType::IndexRoot, INDEX_NAME)?
+            .stream_in(&record, index, AttrType::IndexRoot, INDEX_NAME)?
             .ok_or(Error::Corrupt("directory without an $I30 index root"))?;
         if root_stream.size() > MAX_ROOT_SIZE {
             return Err(Error::Limit("index root size"));
@@ -473,7 +476,7 @@ impl<'v, S: ByteSource> Directory<'v, S> {
             vec![0u8; usize::try_from(root_stream.size()).map_err(|_| Error::Limit("index root"))?];
         root_stream.read_at(volume.source(), 0, &mut root)?;
         let allocation = volume
-            .stream(&record, AttrType::IndexAllocation, INDEX_NAME)?
+            .stream_in(&record, index, AttrType::IndexAllocation, INDEX_NAME)?
             .map(|stream| StreamSource {
                 stream,
                 source: volume.source(),

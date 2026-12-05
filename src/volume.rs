@@ -664,7 +664,7 @@ impl<S: ByteSource> Volume<S> {
         self.stream_in(&record, index, ty, name)
     }
 
-    fn stream_in(
+    pub(crate) fn stream_in(
         &self,
         record: &FileRecord,
         index: u64,
