@@ -33,6 +33,12 @@ use crate::le::u16_at;
 /// ([MS-XCA] 2.5.3). A chunk that would decompress to more is refused.
 pub const CHUNK_SIZE: usize = 4096;
 
+/// Largest unit [`decompress_unit`] will build (a crate cap, not a format rule): a compression
+/// unit is a power of two number of clusters, and no compressed NTFS cluster is above 4 KiB with
+/// a unit of 16 clusters; 1 MiB leaves room for any real unit and refuses a size that came from a
+/// hostile cluster-size or unit-shift field.
+pub const MAX_UNIT_SIZE: usize = 1 << 20;
+
 /// Decompress an LZNT1 buffer of whole chunks.
 ///
 /// Decoding stops at an `End_of_buffer` header or at the end of `input`, whichever comes first;
@@ -57,13 +63,18 @@ pub fn decompress(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error> {
 ///
 /// Policy, which is NTFS's and not [MS-XCA]'s: when the chunks decode to fewer than `unit_size`
 /// bytes the result is zero-padded up to `unit_size`; decoding to more is [`Error::Limit`].
-/// `unit_size` comes from the caller (cluster size times the compression unit), which must have
-/// validated it against a cap: this function allocates `unit_size` bytes on success.
+/// `unit_size` comes from the caller (cluster size times the compression unit) and is capped at
+/// [`MAX_UNIT_SIZE`] here too: this function allocates `unit_size` bytes on success, whatever the
+/// input holds.
 ///
 /// # Errors
 ///
-/// As [`decompress`], with `unit_size` as the output limit.
+/// As [`decompress`], with `unit_size` as the output limit; [`Error::Limit`] when `unit_size`
+/// exceeds [`MAX_UNIT_SIZE`].
 pub fn decompress_unit(input: &[u8], unit_size: usize) -> Result<Vec<u8>, Error> {
+    if unit_size > MAX_UNIT_SIZE {
+        return Err(Error::Limit("lznt1 unit size"));
+    }
     let mut out = Vec::with_capacity(unit_size.min(CHUNK_SIZE));
     run(input, unit_size, &mut out)?;
     out.resize(unit_size, 0);
