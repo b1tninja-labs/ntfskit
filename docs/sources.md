@@ -1,0 +1,220 @@
+# ntfskit sources: what the specification spine is, and is not
+
+Written 2026-12-04 (M0). **Read** means the text was read for this project; **unread** means present but not read;
+**not found** means a search found nothing.
+
+## The honest answer
+
+**No citable normative source for the NTFS on-disk format exists in the corpus, and Microsoft publishes none.** What
+Microsoft does publish is the *programming-surface* view of NTFS, and from it only a thin sliver is usable as an anchor:
+
+- [MS-FSCC] names the attribute types, the reserved system files and the file attributes, and says how the file ID is
+  built from an MFT index. It gives **no attribute type codes, no on-disk layout, no record header, no boot sector, no
+  run-list encoding and no index structure**.
+- [MS-FSA] mentions the MFT, `$I30` and `$INDEX_ALLOCATION` only as behaviour of the API. No layout.
+- [MS-DTYP] has no NTFS content (zero occurrences of "NTFS" in `ms-dtyp.json`).
+
+Every structure the reader will actually parse (boot sector, file record, fix-ups, attribute headers, data runs,
+`$FILE_NAME`, index root and allocation, attribute list) therefore rests on **secondary** documentation written by
+third parties by observation. A roadmap row anchored on one of those is marked `[secondary]` in `ROADMAP.md`. No
+row is anchored on an implementation (source code of NTFS-3G, the Linux kernel or libfsntfs was not read, see below).
+
+Classes used below: **N** normative (a Microsoft Open Specification that states the thing), **S** secondary (a
+third-party format document), **I** implementation (code; may be read to resolve a doubt, never wrapped or copied).
+
+## How the corpus was reached
+
+- `openspecs` MCP tools (`openspecs_search`, `openspecs_read`, `openspecs_outline`): MS-FSCC pages are served. MS-FSA is
+  **not** served by the sqlite (a search with `doc` = MS-FSA returned nothing), so MS-FSA, MS-FSCC glossary text and MS-XCA
+  were read from the extractions `D:\reference\msos\extracted\ms-fsa.json`, `ms-fscc.json`, `ms-xca.json` (the `sections`
+  array; read with Python in isolated mode, output to the console only, nothing written to the repository).
+- `D:\reference`: name search for `*ntfs*` found no file. A search of `ecma/` and `iso/` file names found nothing for
+  NTFS (ECMA-167 is UDF, not NTFS). The `msos` extractions that mention NTFS are the protocol documents listed above plus
+  MS-BKUP, MS-FSMOD and others; none was read for layout content, since none states one.
+- Secondary documents were read **over the web through a page-fetch tool** (a subagent using WebFetch). Two caveats
+  apply to everything below that is marked S: the fetch tool returns page text, in places through a model-extracted
+  summary rather than verbatim; and the pages were not compared against a real volume in this session. The libfsntfs
+  raw file was read verbatim in its first 79,736 characters of 136,962; the rest (the `$ObjID` and later attribute
+  sections, the `$Secure`, `$UpCase` and reparse sections) is **unread**.
+
+## Sources
+
+| Id | Source | Class | State |
+|---|---|---|---|
+| FSCC | [MS-FSCC] File System Control Codes, `D:\reference\msos` and openspecs | N, for names and the file ID only | **Read:** 1.1 glossary ("file record segment"), 2.1.9, 2.1.10 (file IDs, via the Appendix B notes 10 and 11), 2.3.22, 2.4.9, 2.3.67, 2.6, 5.1, 5.2, 5.3, 5.5. Appendix B notes on resident files (2.3.29, 2.4.4) seen in search hits only |
+| FSA | [MS-FSA] File System Algorithms, `ms-fsa.json` | N, behaviour only | **Searched** for MFT, resident, `$I30`, `$INDEX_ROOT`, "attribute list", "master file table": only note texts about the 48-bit MFT index and `$I30`/`$INDEX_ALLOCATION` stream names. No layout |
+| DTYP | [MS-DTYP] | none for NTFS | Searched; zero NTFS content. Its FILETIME definition is the likely anchor for timestamps (**unread** for this project) |
+| XCA | [MS-XCA] 2.5 LZNT1 (outline: 2.5.1 buffer format, chunks, flag groups, data elements) | N for the LZNT1 compression algorithm | **Outline only; body unread.** This is the anchor for `ntfs.read.compressed`, but it says nothing about how NTFS arranges compression units (that part is S) |
+| WININT / NTFSWORKS | `[WININTERNALS]` chapter 12 and `[MSFT-NTFSWorks]`, cited by MS-FSCC 5.2 | S | **Not found** under `D:\reference`; not read |
+| LIBFSNTFS | Joachim Metz, *New Technologies File System (NTFS)*, libyal/libfsntfs `documentation/New Technologies File System (NTFS).asciidoc`; revision history to 0.0.28, January 2025; copyright 2009-2025; GNU FDL 1.3 or later | S | **Read** (see "Reading notes"). URLs: the GitHub blob page and `raw.githubusercontent.com/libyal/libfsntfs/main/documentation/New%20Technologies%20File%20System%20(NTFS).asciidoc` |
+| FLATCAP | Richard Russon, *NTFS Documentation* v0.6, Linux-NTFS project, `https://flatcap.github.io/linux-ntfs/ntfs/`; copyright 1996-2004; GNU FDL 1.3 or later with invariant sections "Help - Thanks" | S | **Read**, pages listed below. Older (2004 and NTFS 3.x era); it marks several fields unknown and contains FIXMEs |
+| NTFS-3G, Linux `fs/ntfs3`, libfsntfs code | open source implementations | I | **Not read.** Allowed only to settle a doubt in the S text, and a decision that rests on one must be written here with the file and what it showed |
+
+URLs read, in full unless noted:
+
+- `https://github.com/libyal/libfsntfs/blob/main/documentation/New%20Technologies%20File%20System%20(NTFS).asciidoc`
+  (first 39,879 of 64,834 characters verbatim, the rest through a summary: **treat the sections that came through the
+  summary as unread**), and the raw file above (verbatim to character 79,736).
+- `https://flatcap.github.io/linux-ntfs/ntfs/` (index), `concepts/index.html`, `attributes/index.html`,
+  `help/license.html`, `concepts/file_record.html`, `attribute_header.html`, `data_runs.html`, `file_reference.html`,
+  `fixup.html`, `index_record.html`, `index_entry.html`, `node_header.html`, `compression.html`,
+  `attributes/file_name.html`, `standard_information.html`, `index_root.html`, `index_allocation.html`,
+  `attribute_list.html`, `files/boot.html`.
+- The flatcap index pages `files/index.html` and the other `files/` pages ($MFT, $UpCase, $Volume and so on) were **not read**.
+
+## What Microsoft states (class N, all read)
+
+- File record segment: "a record in the master file table that contains attributes for a specific file on an NTFS
+  volume", and the glossary says it "is always 1,024 bytes" (FSCC 1.1). **This contradicts the format documents**, which
+  take the record size from the boot sector (it can be 4,096 bytes on a 4Kn volume). It is a Windows-version note in a
+  glossary, not a layout rule; `ntfs.boot.geometry` treats the boot sector as the source and records the conflict.
+- File ID: the low 48 bits are the index of the file's primary MFT record and the next 16 bits a sequence number; for
+  the 128-bit form the high 64 bits MUST be zero (FSCC 2.1.9 and 2.1.10 notes; FSA note on 2.1.5.1.1).
+- Attribute type **names** (FSCC 5.2): `$ATTRIBUTE_LIST`, `$BITMAP`, `$DATA`, `$EA`, `$EA_INFORMATION`, `$FILE_NAME`,
+  `$INDEX_ALLOCATION`, `$INDEX_ROOT`, `$LOGGED_UTILITY_STREAM`, `$OBJECT_ID`, `$PROPERTY_SET` (obsolete),
+  `$REPARSE_POINT`, `$SECURITY_DESCRIPTOR`, `$STANDARD_INFORMATION`, `$SYMBOLIC_LINK` (obsolete), `$TXF_DATA`,
+  `$VOLUME_INFORMATION`, `$VOLUME_NAME`, `$VOLUME_VERSION` (obsolete). **No codes.**
+- Streams (FSCC 5.1, 5.5): the default stream of a file is `$DATA` with an empty name; a directory's default stream is
+  `$INDEX_ALLOCATION` named `$I30`; stream types are `$DATA`, `$INDEX_ALLOCATION`, `$BITMAP`.
+- Reserved names in the root (FSCC 5.3): `$Mft`, `$MftMirr` ("a backup copy of the first 4 records of the MFT"),
+  `$LogFile`, `$Volume`, `$AttrDef`, `$Bitmap`, `$Boot`, `$BadClus`, `$Secure`, `$UpCase`, `$Extend`, and the entries under
+  `$Extend`. **No MFT record numbers are given.**
+- File attribute values (FSCC 2.6): READONLY 0x1, HIDDEN 0x2, SYSTEM 0x4, DIRECTORY 0x10, ARCHIVE 0x20, SPARSE_FILE
+  0x200, REPARSE_POINT 0x400, COMPRESSED 0x800, ENCRYPTED 0x4000, and others. These are the API values; **that the on-disk
+  `$FILE_NAME` and `$STANDARD_INFORMATION` flag fields use the same bits is stated only by the S documents** (libfsntfs
+  says the DOS flags are shared).
+- Volume data (FSCC 2.3.22 `NTFS_VOLUME_DATA_BUFFER`): names BytesPerSector, BytesPerCluster, BytesPerFileRecordSegment,
+  MftStartLcn, Mft2StartLcn as quantities of an NTFS volume. These are a query result, not the boot sector.
+- Compression (FSCC 2.4.9, 2.3.67): the only format is `COMPRESSION_FORMAT_LZNT1` (0x0002); unit, chunk and cluster
+  shifts are "implementation-defined" in the query structure, and "each successfully compressed compression unit MUST
+  occupy at least one cluster less than the uncompressed" unit.
+- Resident data (FSCC 2.3.29 note): a file system MAY keep data in the file's record and then it has no extents.
+
+## What the secondary documents state (class S)
+
+All offsets are bytes, little-endian assumed (**the byte order is not stated in the pages read; it is the only one
+consistent with the field sizes and the FILETIME and sector values, and must be confirmed on a real image**).
+Quantities marked "FC" come from FLATCAP, "LF" from LIBFSNTFS.
+
+### Boot sector (LF 4; FC `files/boot.html`)
+
+512 bytes. 0: jump (3). 3: "NTFS    " (8). 11: bytes per sector (2). 13: sectors per cluster (1). 14 to 20 and 22 to 23, 28 to
+39: BPB fields that must be 0 or are unused. 21: media descriptor. 40: total sectors (8). 48: MFT cluster number (8).
+56: MFT mirror cluster number (8). 64: MFT record size (1 byte in LF; FC shows a 4-byte field at 0x40 "clusters per
+MFT record"). 68: index record size (same encoding). 72: volume serial (8). 510: 0x55 0xAA. Size byte: 0 to 127 is a
+count of clusters; 128 to 255 read as signed gives record size 2^(-n) bytes (FC example: 0xF6 means 1,024). LF lists
+valid bytes per sector as 256, 512, 1,024, 2,048 or 4,096. **Unverified:** whether 0xEB52 90 is required; which fields
+Windows enforces; whether the OEM ID is checked.
+
+### File record (FC `file_record.html`; LF 5.1.1, 5.2, 5.3)
+
+0: "FILE" (or "BAAD", LF). 4: offset of update sequence array (2). 6: count of update sequence entries including the
+number itself (2; LF "number of fix-up values", FC "size in words of the update sequence"). 8: $LogFile LSN (8).
+16: sequence number (2). 18: hard link count (2). 20: offset of first attribute (2). 22: flags (2): 0x01 in use,
+0x02 directory, 0x04 and 0x08 (named "extension" and "special index" in FC, "in $Extend" and "view index" in LF;
+**the two disagree on the names**). 24: bytes in use (4). 28: bytes allocated (4). 32: base record file reference (8).
+40: next attribute id (2). Later bytes (0x2A, 0x2C "record number", XP and later) are in FC only; LF says the header is
+42 or 48 bytes. File reference: 6-byte record index then 2-byte sequence (FC `file_reference.html`, LF 5.3), which agrees
+with FSCC. **Unverified:** the first-attribute offset on real volumes, whether a record number field is present on
+current Windows, the valid range of the allocated size.
+
+### Update sequence array (FC `fixup.html`; LF 5.4)
+
+At the offset in the header: a 2-byte update sequence number, then one 2-byte original value per protected block. The
+last 2 bytes of each 512-byte block of the record are replaced by the number when written; a reader checks the match
+and restores the originals. LF notes there can be more array values than sectors. FC lists the protected records:
+FILE, INDX, and `$LogFile` RCRD and RSTR. **Open:** the block size on a 4Kn volume (the text says 512-byte blocks and
+"sector" interchangeably), and what a mismatch means for a record that is otherwise readable.
+
+### Attribute header (FC `attribute_header.html`; LF 5.5.1 to 5.5.3)
+
+Common, 16 bytes: 0 type (4), 4 length including header (4), 8 non-resident flag (1), 9 name length in characters (1),
+10 name offset (2), 12 flags (2: 0x0001 compressed, 0x4000 encrypted, 0x8000 sparse; LF also names 0x00ff as the
+compression mask), 14 attribute id (2). Resident (offsets from the attribute start; LF counts from +16): 16 value
+length (4), 20 value offset (2), 22 indexed flag (1), 23 padding (1). Non-resident: 16 first VCN (8), 24 last VCN (8),
+32 run list offset (2), 34 compression unit size (2), 36 padding (4), 40 allocated size (8), 48 real size (8),
+56 initialized size (8), 64 total allocated size (8, only when the compression unit is non-zero, LF). Terminator type
+0xFFFFFFFF (LF section 7 table). FC says only `$DATA` is ever compressed or sparse and only when non-resident.
+**Unverified:** that the compression unit size is log2 of clusters (FC's example is 4 meaning 16 clusters); whether
+the name offset must be checked against the record; the layout for an attribute with an offset-0x40 name.
+
+### Data runs (FC `data_runs.html`; LF 5.5.5)
+
+Each run starts with a header byte: low nibble the byte count of the length field, high nibble the byte count of the
+offset field; length unsigned, offset **signed and relative to the previous run's LCN**; a header of 0x00 ends the
+list; offset size 0 means a sparse run (FC). FC's worked example `21 18 34 56 00` is 0x18 clusters at LCN 0x5634.
+**Unverified:** maximum field widths accepted, the sparse-run case in LF (read only through a summary), whether a first
+run with a negative offset is valid, what overlapping runs mean.
+
+### Attribute type codes (LF 6.1, table; FC for 0x10, 0x20, 0x30, 0x90, 0xA0)
+
+0x10 `$STANDARD_INFORMATION`, 0x20 `$ATTRIBUTE_LIST`, 0x30 `$FILE_NAME`, 0x40 `$OBJECT_ID` (earlier `$VOLUME_VERSION`),
+0x50 `$SECURITY_DESCRIPTOR`, 0x60 `$VOLUME_NAME`, 0x70 `$VOLUME_INFORMATION`, 0x80 `$DATA`, 0x90 `$INDEX_ROOT`,
+0xA0 `$INDEX_ALLOCATION`, 0xB0 `$BITMAP`, 0xC0 `$REPARSE_POINT` (earlier `$SYMBOLIC_LINK`), 0xD0 `$EA_INFORMATION`,
+0xE0 `$EA`, 0xF0 `$PROPERTY_SET`, 0x100 `$LOGGED_UTILITY_STREAM`, 0x1000 first user-defined, 0xFFFFFFFF end marker.
+The names agree with FSCC 5.2; **the codes are S only**. `$TXF_DATA` is in FSCC but has no code in the pages read.
+
+### `$FILE_NAME` (FC `file_name.html`; LF 6.4)
+
+Resident. 0 parent file reference (8), 8 creation (8), 16 modification (8), 24 MFT change (8), 32 access (8),
+40 allocated size (8), 48 real size (8), 56 flags (4), 60 extended data: reparse tag or EA size (4), 64 name length in
+characters (1), 65 namespace (1), 66 name in UTF-16LE, not terminated. Namespaces (LF): 0 POSIX, 1 Windows, 2 DOS,
+3 DOS and Windows. FC gives 68 to 578 bytes as the size range. **Unverified:** timestamp epoch and unit (FILETIME is
+named by LF; the [MS-DTYP] definition is the anchor and is unread), surrogate handling, which namespace a reader
+should prefer, case rules.
+
+### `$ATTRIBUTE_LIST` (FC `attribute_list.html`; LF 6.3)
+
+Entries 8-byte aligned: 0 type (4), 4 record length (2), 6 name length (1), 7 name offset (1), 8 starting VCN (8),
+16 base file reference (8), 24 attribute id (2), 26 name. The list can be resident or non-resident (LF); FC says it is
+sorted by type, name and sequence number, with a "not sure" about the last. **Unverified:** whether the list names
+attributes in the same record, whether the file reference's sequence number must match, what a reader does with
+duplicate (type, name, VCN) entries.
+
+### Index structures (FC `index_root`, `index_allocation`, `index_record`, `index_entry`, `node_header`; LF 8.2 to 8.4)
+
+`$INDEX_ROOT` (resident): attribute type indexed (4), collation rule (4), bytes per index record (4), clusters per
+index record (FC: 1 byte then padding; LF: a 4-byte field), then a 16-byte node header, then entries. Node header:
+0 offset to first entry (4), 4 total size of entries (4), 8 allocated size (4), 12 flags (FC: 1 byte, branch node;
+LF: 4 bytes). `$INDEX_ALLOCATION` (non-resident): a sequence of index records, each "INDX": 4 update sequence offset
+(2), 6 count (2), 8 LSN (8), 16 VCN (8), 24 node header, then the update sequence array and entries; default 4 KiB, the
+size is in the root. Entry: 0 file reference (8), 8 entry length (2), 10 key length (2), 12 flags (FC 1 byte, LF 4 bytes:
+1 has a sub-node, 2 is last), 16 key (the `$FILE_NAME` body for `$I30`), padded to 8, and the sub-node VCN in the last 8
+bytes of the entry when flagged. Collation values (LF): 0 binary, 1 Unicode case-insensitive file name, 2 Unicode,
+0x10 unsigned 32-bit, 0x11 SID, 0x12 security hash then SID, 0x13 array of 32-bit integers. **The two S documents
+disagree on the width of the clusters-per-record, node flags and entry flags fields** (a one-byte field followed by
+zeros reads the same as a four-byte field, so it does not change a little-endian reader, but a reader must not
+treat the other bytes as meaningful). **Unverified:** the case-folding table for `$I30` (it is `$UpCase`, a file whose
+layout is **unread**), whether a leaf node may hold a sub-node VCN, depth limits.
+
+### Compression and sparse (FC `compression.html`, `data_runs.html`; LF 5.5.1, 5.5.3, 5.5.5)
+
+A compressed stream is divided into compression units (FC: 16 clusters on NT). A unit is stored as a run that is
+shorter than the unit followed by a sparse run for the remainder; a unit stored whole is stored uncompressed; a unit
+that is entirely sparse is a hole. FC says each compressed block starts with a 2-byte header with a 12-bit length
+and a flag 0x8000 (this is the LZNT1 chunk header of [MS-XCA] 2.5, **unread**). Sparse streams are runs with no offset.
+**Unverified:** every statement here beyond the existence of the flags, in particular the unit size from the attribute
+and the interaction of "initialized size" with sparse runs. The FC page has FIXMEs.
+
+## Reading notes and conflicts to resolve
+
+1. The two secondary documents were written years apart and sometimes name the same field differently. Conflicts are
+   listed under each structure and in `ROADMAP.md` D-rows, never silently resolved.
+2. Boot sector: MFT record size 1 byte (LF) versus 4 bytes (FC). Both encodings coincide on normal volumes.
+3. Index root, node header and entry flag widths differ as noted; a reader that masks to the low byte is compatible with both.
+4. FSCC's "always 1,024 bytes" record size versus the boot sector.
+5. Fix-up stride on 4Kn volumes is not stated.
+
+## Not found
+
+- Any Microsoft NTFS on-disk specification. `D:\reference` has no NTFS file.
+- The record numbers of the system files (only their names are normative).
+- A specification test vector. There is none: every vector will be hand-built from the S layouts or taken from a real
+  volume the owner supplies, and each test must say which.
+
+## Unverified (summary)
+
+Everything in the "secondary documents" section. Two things would raise confidence: one real NTFS volume read against
+the layouts (the owner can supply one, or a Windows image made with Hyper-V `New-VHD` and formatted from a Windows
+host; none was read in this session), and a deliberate read of one implementation to settle each conflict above.
+Names: `ntfskit` is free per `D:\code\diskkit\PLAN.md` (checked 2026-12-04); trademarks were not checked.

@@ -1,6 +1,10 @@
 # Instructions for coding agents
 
-`ntfskit` is a Rust crate (edition 2024, MSRV 1.85). Read `docs/layout.md` before adding modules.
+`ntfskit` is a Rust crate (edition 2024, MSRV 1.85): a planned read-only, sans-I/O NTFS volume reader, built so a consumer can
+read a registry hive from a Windows VM image (`vhdkit` -> `diskkit` -> `ntfskit` -> file bytes -> `winhive`). The stack
+layout and owner decisions are in `D:\code\diskkit\PLAN.md`. Read `docs/layout.md` before adding modules,
+`docs/sources.md` for what the specification spine is (and is not) and `ROADMAP.md` for the obligation matrix. Only M0
+(documents) is done: there is no parser code yet.
 
 ## Commands
 
@@ -20,3 +24,20 @@ Run these from this directory; all four must pass before a change is done.
 - Write scratch output outside the repository; `git add -A` will commit it.
 - A test that cannot fail is not a test: break the code once, watch it fail, revert.
 - Commit messages carry no AI attribution trailer.
+- **There is no normative specification of the NTFS on-disk format.** Microsoft publishes none; [MS-FSCC], [MS-FSA]
+  and [MS-DTYP] give names, API flag values and the file ID split, not layouts or type codes. Every layout is anchored on
+  secondary documentation (libfsntfs, Linux-NTFS), and its `ROADMAP.md` row says `[secondary]`. Never state an offset,
+  size, type code or record number from memory, and never cite a secondary document as if it were normative: cite its
+  id and section from `docs/sources.md` in the same change as the row that uses it.
+- No layout row is "confirmed" until a real volume has been read (`ntfs.spec.owner-image`); until then a vector is
+  derived from the secondary text and the test says so. The secondary documents disagree in places (`docs/sources.md`,
+  "Reading notes"): settle a conflict by observation, record the answer there, never by picking one silently.
+- Third-party NTFS implementations (NTFS-3G, Linux `fs/ntfs3`, libfsntfs code) may be read to resolve a doubt, with the
+  file and the finding recorded in `docs/sources.md`; they are never wrapped, linked or copied from. The format documents
+  are GNU FDL: facts (offsets, sizes) are used, prose is not copied.
+- Read-only and sans-I/O: the caller supplies bytes; the crate never writes a volume, never replays `$LogFile`, never
+  restores fix-ups in the caller's buffer. No length, count or offset from the volume sizes an allocation or a loop before
+  it is checked against the volume and a cap.
+- `ROADMAP.md` rows are `Status | Obligation | Anchor | Test`; a row is `[ok]` only when its tests exist and were shown
+  to fail once. Tests for unbuilt rows are `#[ignore]` stubs under `tests/` whose reason names the row id: fill in, never
+  delete. Do not register the crate in `projecthub` or `PORTFOLIO.md`; the coordinator does that.
