@@ -440,3 +440,29 @@ volume, written by one Windows version, 512-byte sectors only.**
 - **Still unsettled** (not testable on this volume): the fix-up stride on 4Kn sectors; the sub-node VCN unit for an index
   record smaller than a cluster; whether Windows writes the compressed flag on a resident header; how the volume dirty
   flag looks when set (this volume is clean); `$LogFile` content; WOF.
+
+### Whole-volume sweep (2026-12-05)
+
+Same image, read only through `ntfskit-realimage/tests/sweep.rs` (`sweep_a_directories`, `sweep_b_streams`,
+`sweep_d_paths`); counts only, nothing printed or stored.
+
+- **Directories.** All 26,954 in-use base directory records open and list (231,494 entries; 356 empty; the largest has
+  45,160 entries). Listing order is non-decreasing under `UpCase::compare` in every directory: 0 violations in 0
+  directories, so the folded-order result of the first check holds across the whole volume. Every entry reference is
+  inside the MFT; `lookup_fast` (ordered descent, no scan fallback) finds the first, middle and last entry of every
+  directory (79,794 lookups, 0 misses, 0 wrong). Seven directories carry an `$ATTRIBUTE_LIST`; before the fix
+  `Directory::open` refused them as `Unsupported` and path resolution through the biggest one failed (1,703 of 2,000 paths).
+  **Fixed**: `Directory::open` is list-aware (`tests/dirlist.rs`, two tests, each shown to fail with the fix reverted).
+- **Streams.** 29,755 files (every record below 64, every record with an `$ATTRIBUTE_LIST`, every third file; all 82,242
+  at stride 1) read in the first and last 64 KiB with no error and no panic; 30,748 named attributes (0x100 logged utility
+  streams, named `$DATA`, and the `$I30` root, allocation and bitmap) read. The one compressed stream (11,403,843 bytes,
+  extents in the base and an extension record) reads identically in one call and in 4,093-byte pieces; so do 1,811
+  uncompressed streams. Stream size equals the `$DATA` header's real size in every file. It equals the `$FILE_NAME` real size
+  in 3,959 of 29,751 files; in all but 2 of the others (`$MFT`, `$AttrDef`) the `$FILE_NAME` copy is 0: Windows does not keep
+  that copy current, so it is not a size source.
+- **Records.** 176 records (16 to 23 and others) are all zero bytes and fail the `FILE` signature check: unallocated slots.
+  No in-use record failed to parse.
+- **Features.** 2 in-use base records have a `$REPARSE_POINT`; none has an encrypted or sparse attribute; no `Unsupported`
+  was returned for any of them.
+- **Paths.** 2,000 deterministic paths built from `$FILE_NAME` parents (Win32 or Win32AndDos names) resolve to the same
+  record; no hard-link sibling, miss or mismatch.
