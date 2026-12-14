@@ -80,7 +80,7 @@ its M5 (hive from a real image) is `ntfs.consumer`.
 - D4. Encrypted (EFS) content, reparse points, `$LogFile` replay, `$Secure` and alternate-stream semantics are non-goals
   unless the owner says otherwise; they are refused or reported, never guessed.
 - D5. Registration in `projecthub` and `PORTFOLIO.md` is the coordinator's step, not done here.
-- D6. Publishing: `ntfskit` 0.1.0 and `ntfskit-cli` 0.1.0 were published on 2026-12-05 (no tag pushed). The GitHub environment `release` exists; whether the crates.io Trusted Publisher entries exist is unverified. `release.yml` and `ci.yml` check out `vhdkit` and `diskkit` as siblings for the CLI (`docs/publishing.md`, "The next release"); the workflows are untested on GitHub runners.
+- D6. Publishing: `ntfskit` 0.1.0 and `ntfskit-cli` 0.1.0 were published on 2026-12-05 (no tag pushed). The GitHub environment `release` exists; whether the crates.io Trusted Publisher entries exist is unverified. The CLI takes `vhdkit` and `diskkit` from crates.io, so `release.yml` and `ci.yml` check out this repository only (`docs/publishing.md`, "The next release"); the workflows are untested on GitHub runners.
 
 ## Command-line tool (`ntfskit-cli/`)
 
@@ -91,12 +91,11 @@ A separate crate (its own workspace, no third-party dependency, hand-written arg
   caps that only an explicit flag raises (64 MiB per file, 1 GiB and 100,000 files per `extract`), sanitized extraction
   names kept inside the output directory, reparse points skipped and reported, no overwrite without `--force`, FILETIME to
   ISO-8601 with checked arithmetic ([MS-DTYP] 2.3.3). Optional non-default feature `image`: `--vhdx FILE` and
-  `--partition N|largest` through `vhdkit` and `diskkit` (published; path dependencies in the repository), GPT CRCs
+  `--partition N|largest` through `vhdkit` and `diskkit` (from crates.io, so a clone builds without sibling checkouts;
+  `ntfskit-cli/README.md` says how to patch in local ones), GPT CRCs
   checked. `stat` follows `$ATTRIBUTE_LIST`; `extract --streams` writes named streams. Tests (default and `image`
   feature) use derived images and were shown to fail under mutation; a manual read-only run of `info`, `stat` and a capped
   `cat` against the real Windows Server 2025 image on 2026-12-05 worked.
 - **Left:** the backup GPT fallback; stream names that are not valid UTF-16 (the library's `stream_of` takes `&str`);
-  reparse detection from extension records; 4Kn sectors; `--help` examples; a default build from a clone that resolves
-  without the sibling checkouts (the optional path dependencies must exist for cargo to load the manifest; the
-  workflows check the siblings out). No write, repair or format command, ever: read-only is a design rule.
+  reparse detection from extension records; 4Kn sectors. No write, repair or format command, ever: read-only is a design rule.
 

@@ -37,12 +37,16 @@ none of their files (nor `.claude/` nor `.github/`) ship inside the `ntfskit` pa
 - The published 0.1.0 packages carry the README and documents as they were then, which still say "not published". A
   published version cannot be changed; the next release replaces them.
 
-Path dependencies, as published:
+Dependencies, as published in 0.1.0:
 
 - `ntfskit` (root): no dependencies at all.
 - `ntfskit-cli`: `ntfskit = { path = "..", version = "0.1.0" }`, and the optional `image` feature's
   `vhdkit = { path = "../../vhdkit", version = "0.1.0", optional = true }` and `diskkit = { path = "../../diskkit",
   version = "0.1.0", optional = true }`. Cargo drops `path` on publish and uses `version`.
+
+Since then the repository has dropped the two sibling paths: `vhdkit` and `diskkit` are plain registry requirements
+(`version = "0.1.0"`), and only `ntfskit` is still a path dependency. `ntfskit-cli/README.md` says how to build against
+local checkouts.
 
 ## What was checked before publishing (2026-12-05)
 
@@ -73,10 +77,9 @@ Path dependencies, as published:
 
 ## The next release
 
-`release.yml` and the `cli` job of `ci.yml` check out this repository, `vhdkit` and `diskkit` as siblings (the CLI's
-manifest cannot load without `../../vhdkit` and `../../diskkit`, even for optional dependencies). The siblings are taken
-at their default branches: if either moves past the CLI's `0.1.0` requirement, CI and a release fail until the
-requirement is bumped. The workflows have not yet run on GitHub runners.
+`release.yml` and the `cli` job of `ci.yml` check out this repository only. The CLI takes `vhdkit` and `diskkit` from
+crates.io, at the versions in `ntfskit-cli/Cargo.lock`; a new release of either is picked up by changing that lock file
+(and the requirement, if it falls outside `^0.1.0`). The workflows have not yet run on GitHub runners.
 
 1. Bump `version` in `Cargo.toml` and in `ntfskit-cli/Cargo.toml`. The workflow publishes both, and publishing an
    already published CLI version fails. If the library's new version is outside `^0.1.0`, also update the CLI's
@@ -93,5 +96,5 @@ A published version cannot be deleted from crates.io, only yanked, so the approv
 
 The workflow pins each action to a commit, copied from rdpkit's `release.yml` (which looked them up on 2026-12-05):
 `actions/checkout` v6, `dtolnay/rust-toolchain` (stable) and `rust-lang/crates-io-auth-action` v1.0.6. Not
-re-verified here. `ci.yml` still uses floating tags; pin them the same way when `ci` is next edited. `ci.yml` does not
-build the CLI.
+re-verified here. `ci.yml` still uses floating tags; pin them the same way when its actions are next changed. Its `cli`
+job builds and tests the CLI, with and without `image`.

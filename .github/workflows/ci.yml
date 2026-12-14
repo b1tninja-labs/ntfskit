@@ -25,26 +25,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.85
       - run: cargo test
-  # ntfskit-cli has path dependencies `..`, `../../vhdkit` and `../../diskkit` (cargo loads the optional ones even with
-  # the `image` feature off), so the three repositories are checked out as siblings. The siblings are at their default
-  # branch. No `--locked`: a sibling version bump would fail it for a change that is not in this repository.
+  # ntfskit-cli depends on `..` by path and takes `vhdkit` and `diskkit` (the `image` feature) from crates.io.
   cli:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: ntfskit/ntfskit-cli
+        working-directory: ntfskit-cli
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: ntfskit
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja-labs/vhdkit
-          path: vhdkit
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja-labs/diskkit
-          path: diskkit
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
