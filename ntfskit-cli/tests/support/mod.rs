@@ -25,7 +25,9 @@
 //!   that leaves the volume after the first cluster) and `bad.lz` (a compressed stream whose
 //!   data is not LZNT1, so it opens and then fails on the first read) and `lp` (37, a directory
 //!   that lists itself as `.` and as `again`);
-//! - with [`Opts::deep`]: a chain of that many directories `d` below the root, then `leaf.txt`.
+//! - with [`Opts::deep`]: a chain of that many directories `d` below the root, then `leaf.txt`;
+//! - with [`Opts::lists`], [`Opts::many_links`] and [`Opts::ads`]: files with `$ATTRIBUTE_LIST`s
+//!   and named streams, see [`list_fixtures`], [`many_fixture`] and [`ads_fixtures`].
 #![allow(dead_code)]
 
 #[cfg(feature = "image")]
@@ -43,6 +45,8 @@ const BIG_LCN: usize = 300;
 const MIRROR_LCN: usize = 4;
 const USN: u16 = 0x0007;
 const INDX_ROOT_SIZE: u32 = 4096;
+/// Marks bytes that go to cluster 280 instead of an MFT record.
+const LIST_AT_280: u64 = u64::MAX;
 
 /// The content of `\hello.txt`.
 pub const HELLO: &[u8] = b"hello hive";
@@ -74,6 +78,12 @@ pub struct Opts {
     pub extras: bool,
     /// Add a chain of this many directories (named `d`) below the root, with a file at the end.
     pub deep: u32,
+    /// Add directory `al` of files with attribute lists, good and bad.
+    pub lists: bool,
+    /// Add `many.txt`, with this many names, each in its own extension record (at most 65).
+    pub many_links: u32,
+    /// Add directory `s` of named streams, and a named stream `rs` on the root.
+    pub ads: bool,
 }
 
 /// The raw timestamps of `\hello.txt`'s `$STANDARD_INFORMATION`: created at the Unix epoch,
@@ -448,8 +458,37 @@ pub fn build(opts: Opts) -> Vec<u8> {
             file(&[resident(0x80, "", b"leaf")]),
         ));
     }
-    recs.push((root, dir_record(&root_entries)));
+    if opts.lists {
+        root_entries.push(entry(root, "al", 50, 1));
+        list_fixtures(&mut v, &mut recs);
+    }
+    if opts.many_links > 0 {
+        root_entries.push(entry(root, "many.txt", 59, 1));
+        many_fixture(opts.many_links, &mut recs);
+    }
+    if opts.ads {
+        root_entries.push(entry(root, "s", 11, 1));
+        ads_fixtures(&mut recs);
+        let mut all = root_entries.clone();
+        all.push(index_entry(0, None));
+        recs.push((
+            root,
+            record(
+                &[
+                    resident(0x80, "rs", b"root stream"),
+                    resident(0x90, "$I30", &index_root_value(&all)),
+                ],
+                0x0001 | 0x0002,
+            ),
+        ));
+    } else {
+        recs.push((root, dir_record(&root_entries)));
+    }
     for (i, rec) in &recs {
+        if *i == LIST_AT_280 {
+            v[280 * CLUSTER..280 * CLUSTER + rec.len()].copy_from_slice(rec);
+            continue;
+        }
         let at = MFT_LCN * CLUSTER + usize::try_from(*i).unwrap() * 1024;
         v[at..at + 1024].copy_from_slice(rec);
     }
@@ -464,6 +503,255 @@ pub fn build(opts: Opts) -> Vec<u8> {
     let data = big();
     v[BIG_LCN * CLUSTER..BIG_LCN * CLUSTER + data.len()].copy_from_slice(&data);
     v
+}
+
+/// `attr` with attribute id `id` (offset 14), so entries of a list can tell attributes apart.
+fn with_id(mut attr: Vec<u8>, id: u16) -> Vec<u8> {
+    put16(&mut attr, 14, id);
+    attr
+}
+
+/// A non-resident extent of the `$DATA` stream `name`, starting at `first_vcn`; `size` is 0 for
+/// a later extent.
+fn extent(name: &str, id: u16, first_vcn: u64, runs: &[u8], last_vcn: u64, size: u64) -> Vec<u8> {
+    let units = u16s(name);
+    let runs_off = (64 + units.len() * 2).next_multiple_of(8);
+    let mut a = vec![0u8; runs_off];
+    put32(&mut a, 0, 0x80);
+    a[8] = 1;
+    a[9] = u8::try_from(units.len()).unwrap();
+    put16(&mut a, 10, 64);
+    put16(&mut a, 14, id);
+    put64(&mut a, 16, first_vcn);
+    put64(&mut a, 24, last_vcn);
+    put16(&mut a, 32, u16::try_from(runs_off).unwrap());
+    put64(&mut a, 40, size);
+    put64(&mut a, 48, size);
+    put64(&mut a, 56, size);
+    for (i, u) in units.iter().enumerate() {
+        put16(&mut a, 64 + i * 2, *u);
+    }
+    a.extend_from_slice(runs);
+    pad8(&mut a);
+    let len = a.len();
+    put32(&mut a, 4, u32::try_from(len).unwrap());
+    a
+}
+
+/// One `$ATTRIBUTE_LIST` entry.
+fn listed(ty: u32, name: &str, vcn: u64, at: u64, sequence: u64, id: u16) -> Vec<u8> {
+    let units = u16s(name);
+    let len = (26 + units.len() * 2).next_multiple_of(8);
+    let mut e = vec![0u8; len];
+    put32(&mut e, 0, ty);
+    put16(&mut e, 4, u16::try_from(len).unwrap());
+    e[6] = u8::try_from(units.len()).unwrap();
+    e[7] = 26;
+    put64(&mut e, 8, vcn);
+    put64(&mut e, 16, at | (sequence << 48));
+    put16(&mut e, 24, id);
+    for (i, u) in units.iter().enumerate() {
+        put16(&mut e, 26 + i * 2, *u);
+    }
+    e
+}
+
+fn list_attribute(entries: &[Vec<u8>]) -> Vec<u8> {
+    with_id(resident(0x20, "", &entries.concat()), 9)
+}
+
+/// An extension record of the base record `base`.
+fn extension(attrs: &[Vec<u8>], base: u64, sequence: u64) -> Vec<u8> {
+    let mut r = file(attrs);
+    put64(&mut r, 32, base | (sequence << 48));
+    r
+}
+
+fn link(parent: u64, name: &str, namespace: u8, id: u16) -> Vec<u8> {
+    with_id(
+        resident(0x30, "", &file_name_key(parent, &u16s(name), namespace, 0)),
+        id,
+    )
+}
+
+/// Directory `al` (50):
+///
+/// - `linked.txt` (51): only the unnamed data in the base record; `$STANDARD_INFORMATION` (the
+///   [`TIMES`]), the names `linked.txt`, `other.txt` (parent `docs`) and `OTHER~1.TXT` (DOS), the
+///   stream `far` and the first extent of `split` in record 52, the second extent in record 53
+///   (`split` is clusters 314 and 316, 2,048 bytes);
+/// - `notinuse.txt`, `wrongbase.txt`, `oldbase.txt` (the extension's base sequence is stale),
+///   `staleentry.txt` (the list entry's sequence is stale), `missing.txt` (the entry names an
+///   attribute that is not there), `nohead.txt` (a stream with no extent at VCN 0) and
+///   `biglist.txt` (a non-resident list over 1 MiB).
+fn list_fixtures(v: &mut [u8], recs: &mut Vec<(u64, Vec<u8>)>) {
+    let dir = 50u64;
+    let names = [
+        ("linked.txt", 51u64),
+        ("notinuse.txt", 54),
+        ("wrongbase.txt", 56),
+        ("oldbase.txt", 58),
+        ("staleentry.txt", 39),
+        ("missing.txt", 125),
+        ("nohead.txt", 4),
+        ("biglist.txt", 15),
+    ];
+    let entries: Vec<Vec<u8>> = names.iter().map(|(n, t)| entry(dir, n, *t, 1)).collect();
+    recs.push((dir, dir_record(&entries)));
+    let data = |id| with_id(resident(0x80, "", b"base data"), id);
+    let mut std_info = vec![0u8; 48];
+    for (i, t) in TIMES.iter().enumerate() {
+        put64(&mut std_info, i * 8, *t);
+    }
+    recs.push((
+        51,
+        file(&[
+            list_attribute(&[
+                listed(0x10, "", 0, 52, 1, 1),
+                listed(0x30, "", 0, 52, 1, 2),
+                listed(0x30, "", 0, 52, 1, 3),
+                listed(0x30, "", 0, 52, 1, 4),
+                listed(0x80, "", 0, 51, 1, 1),
+                listed(0x80, "far", 0, 52, 1, 5),
+                listed(0x80, "split", 0, 52, 1, 6),
+                listed(0x80, "split", 1, 53, 1, 1),
+            ]),
+            data(1),
+        ]),
+    ));
+    recs.push((
+        52,
+        extension(
+            &[
+                with_id(resident(0x10, "", &std_info), 1),
+                link(dir, "linked.txt", 1, 2),
+                link(8, "other.txt", 1, 3),
+                link(8, "OTHER~1.TXT", 2, 4),
+                with_id(resident(0x80, "far", b"far away"), 5),
+                extent("split", 6, 0, &[0x21, 0x01, 0x3A, 0x01, 0x00], 0, 2048),
+            ],
+            51,
+            1,
+        ),
+    ));
+    recs.push((
+        53,
+        extension(
+            &[extent("split", 1, 1, &[0x21, 0x01, 0x3C, 0x01, 0x00], 1, 0)],
+            51,
+            1,
+        ),
+    ));
+    v[314 * CLUSTER..315 * CLUSTER].fill(b'A');
+    v[316 * CLUSTER..317 * CLUSTER].fill(b'B');
+    // Each bad one: a base record whose list names one `$FILE_NAME` in `ext`.
+    let mut bad = |base: u64, ext: u64, entry_sequence: u64, back: u64, back_sequence: u64| {
+        recs.push((
+            base,
+            file(&[
+                list_attribute(&[
+                    listed(0x30, "", 0, ext, entry_sequence, 2),
+                    listed(0x80, "", 0, base, 1, 1),
+                ]),
+                data(1),
+            ]),
+        ));
+        let mut record = extension(&[link(dir, "name", 1, 2)], back, back_sequence);
+        if base == 54 {
+            put16(&mut record, 22, 0);
+        }
+        recs.push((ext, record));
+    };
+    bad(54, 55, 1, 54, 1);
+    bad(56, 57, 1, 51, 1);
+    bad(58, 38, 1, 58, 2);
+    bad(39, 29, 2, 39, 1);
+    recs.push((
+        125,
+        file(&[list_attribute(&[listed(0x80, "", 0, 125, 1, 7)]), data(1)]),
+    ));
+    recs.push((
+        4,
+        file(&[
+            list_attribute(&[
+                listed(0x80, "", 0, 4, 1, 1),
+                listed(0x80, "tail", 1, 4, 1, 2),
+            ]),
+            data(1),
+        ]),
+    ));
+    // 1,025 sparse clusters: a list value of 1,049,600 bytes.
+    let mut big_list = nonresident(0x20, &[0x02, 0x01, 0x04, 0x00], 1024, 1025 * 1024);
+    put16(&mut big_list, 14, 9);
+    recs.push((15, file(&[big_list, data(1)])));
+}
+
+/// `many.txt` (59): `count` names `link<i>`, each alone in extension record `60 + i`.
+fn many_fixture(count: u32, recs: &mut Vec<(u64, Vec<u8>)>) {
+    assert!(count <= 65);
+    let mut entries = vec![listed(0x80, "", 0, 59, 1, 1)];
+    for i in 0..u64::from(count) {
+        entries.push(listed(0x30, "", 0, 60 + i, 1, 2));
+        recs.push((
+            60 + i,
+            extension(&[link(5, &format!("link{i}"), 1, 2)], 59, 1),
+        ));
+    }
+    // 65 entries of 32 bytes do not fit a resident list, so it is non-resident at cluster 280.
+    let value = entries.concat();
+    let size = value.len() as u64;
+    let clusters = value.len().div_ceil(CLUSTER);
+    let runs = [0x21, u8::try_from(clusters).unwrap(), 0x18, 0x01, 0x00];
+    let mut list = nonresident(0x20, &runs, clusters as u64 - 1, size);
+    put64(&mut list, 40, (clusters * CLUSTER) as u64);
+    put16(&mut list, 14, 9);
+    recs.push((59, file(&[list, resident(0x80, "", b"many")])));
+    recs.push((LIST_AT_280, value));
+}
+
+/// Directory `s` (11): `f` (12) with hostile named streams, a real file `f~C_x` (13), and the
+/// directory `d` (14), which has a stream of its own.
+fn ads_fixtures(recs: &mut Vec<(u64, Vec<u8>)>) {
+    let dir = 11u64;
+    recs.push((
+        dir,
+        dir_record(&[
+            entry(dir, "d", 14, 1),
+            entry(dir, "f", 12, 1),
+            entry(dir, "f~C_x", 13, 1),
+        ]),
+    ));
+    let mut attrs = vec![resident(0x80, "", b"main")];
+    for name in [
+        "..",
+        "a/b\\..\\..\\escape",
+        "C:x",
+        "nul",
+        "trail. ",
+        "z\u{0}z",
+        "q?",
+        "q*",
+    ] {
+        attrs.push(resident(0x80, name, name.as_bytes()));
+    }
+    attrs.push(resident(0x80, "big", &[b'x'; 100]));
+    // An unpaired surrogate: the second unit of the name `uu` becomes D800.
+    let mut lone = resident(0x80, "uu", b"lone");
+    put16(&mut lone, 26, 0xD800);
+    attrs.push(lone);
+    recs.push((12, file(&attrs)));
+    recs.push((13, file(&[resident(0x80, "", b"real")])));
+    let end = index_entry(0, None);
+    recs.push((
+        14,
+        record(
+            &[
+                resident(0x80, "dirads", b"on a directory"),
+                resident(0x90, "$I30", &index_root_value(&[end])),
+            ],
+            0x0001 | 0x0002,
+        ),
+    ));
 }
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);

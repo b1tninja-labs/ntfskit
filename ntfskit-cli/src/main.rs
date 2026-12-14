@@ -12,6 +12,7 @@
 mod args;
 mod cmd;
 mod extract;
+mod facts;
 mod filetime;
 #[cfg(feature = "image")]
 mod image;
@@ -36,7 +37,7 @@ USAGE:
     ntfskit stat    <image> <path> [--offset BYTES] [--json]
     ntfskit cat     <image> <path> [--stream NAME] [--offset BYTES] [--max BYTES]
     ntfskit extract <image> <path> <outdir> [--offset BYTES] [--max BYTES]
-                    [--max-total BYTES] [--max-files N] [--force] [--json]
+                    [--max-total BYTES] [--max-files N] [--streams] [--force] [--json]
     ntfskit --help | -h
     ntfskit --version
 
@@ -60,6 +61,8 @@ OPTIONS:
     --max-total BYTES (extract) refuse to write more than this in all (default 1073741824)
     --max-files N     (extract) refuse to create more files and directories (default 100000)
     --force           (extract) overwrite existing files
+    --streams         (extract) also write each named data stream, to a file <name>~<stream>
+                      next to its file or directory; the caps count these files too
     --vhdx FILE       (feature `image`) read the volume from a partition of this VHDX
                       instead of <image>; --offset and --length do not apply
     --partition N     (feature `image`) the Nth used GPT entry, from 1, or `largest`
@@ -71,7 +74,7 @@ volume's $UpCase table, or ASCII only (with a warning) if it cannot be loaded.
 extract sanitizes every name it creates (separators, control characters, <>:\"|?*, reserved
 device names and trailing dots or spaces become `_`), never follows a reparse point, writes
 each file under a temporary name and renames it when complete, and copies only the unnamed
-data stream.
+data stream unless --streams is given.
 
 EXIT CODES:
     0 ok   1 usage error   2 bad volume, path or cap   3 I/O error
@@ -152,6 +155,7 @@ fn run(raw: &[OsString]) -> Result<(), Failure> {
                 max_total: parsed.max_total,
                 max_files: parsed.max_files,
                 force: parsed.force,
+                streams: parsed.streams,
             },
             parsed.json,
         ),
