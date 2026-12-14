@@ -185,6 +185,33 @@ pub fn path_image() -> Vec<u8> {
     v
 }
 
+/// The extension record [`reparse_list_image`] puts the `$REPARSE_POINT` in.
+pub const REPARSE_EXT: u64 = 11;
+/// The cluster [`reparse_list_image`] keeps a non-resident list in.
+pub const REPARSE_LIST_LCN: usize = 280;
+
+/// [`path_image`] with record [`p::WITH_ATTR`] (`Misc\Linkb`) replaced by a base record that has no
+/// `$REPARSE_POINT` of its own, only `list` (a whole `$ATTRIBUTE_LIST` attribute) and `$DATA`; record
+/// [`REPARSE_EXT`] is an extension record of it holding a `$REPARSE_POINT`. `clusters` is written
+/// at [`REPARSE_LIST_LCN`] (the value of a non-resident list). Derived, not real.
+pub fn reparse_list_image(list: Vec<u8>, clusters: &[u8]) -> Vec<u8> {
+    let mut v = path_image();
+    let base = record(&[list, resident(0x80, "", b"rp")], true);
+    let ext = record_ext(
+        &[resident(0xC0, "", &[0u8; 8])],
+        true,
+        1,
+        fileref(p::WITH_ATTR, 1),
+    );
+    for (i, rec) in [(p::WITH_ATTR, base), (REPARSE_EXT, ext)] {
+        let at = 100 * CLUSTER + usize::try_from(i).unwrap() * 1024;
+        v[at..at + 1024].copy_from_slice(&rec);
+    }
+    let at = REPARSE_LIST_LCN * CLUSTER;
+    v[at..at + clusters.len()].copy_from_slice(clusters);
+    v
+}
+
 /// [`path_image`] plus a directory (record [`p::POSIX`]) holding two POSIX-namespace (0) names that
 /// differ only in case, `Foo` first (to `SYSTEM`) then `foo` (to `SECURITY`), then `Bar` (to
 /// `PROGRAM_FILES`). Derived, not real: the folded-equal pair is stored in the order given.

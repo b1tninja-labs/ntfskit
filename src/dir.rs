@@ -466,8 +466,9 @@ impl<'v, S: ByteSource> Directory<'v, S> {
         }
         // List-aware: a directory whose index allocation (or root) spilled into an extension record
         // is found through its `$ATTRIBUTE_LIST`, as `Volume::stream_of` does for any other stream.
+        let name: Vec<u16> = INDEX_NAME.encode_utf16().collect();
         let root_stream = volume
-            .stream_in(&record, index, AttrType::IndexRoot, INDEX_NAME)?
+            .stream_in(&record, index, AttrType::IndexRoot, &name)?
             .ok_or(Error::Corrupt("directory without an $I30 index root"))?;
         if root_stream.size() > MAX_ROOT_SIZE {
             return Err(Error::Limit("index root size"));
@@ -476,7 +477,7 @@ impl<'v, S: ByteSource> Directory<'v, S> {
             vec![0u8; usize::try_from(root_stream.size()).map_err(|_| Error::Limit("index root"))?];
         root_stream.read_at(volume.source(), 0, &mut root)?;
         let allocation = volume
-            .stream_in(&record, index, AttrType::IndexAllocation, INDEX_NAME)?
+            .stream_in(&record, index, AttrType::IndexAllocation, &name)?
             .map(|stream| StreamSource {
                 stream,
                 source: volume.source(),

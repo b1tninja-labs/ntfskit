@@ -479,3 +479,65 @@ fn sizes_come_from_the_first_extent_and_must_fit_the_runs() {
         Error::Corrupt("stream larger than its runs")
     );
 }
+
+// ---- names that are not valid UTF-16 --------------------------------------------------------
+
+/// Two names that differ only in their unpaired surrogate, and the replacement character a lossy
+/// conversion would turn either into.
+const LONE_HIGH: [u16; 2] = [0x61, 0xD800];
+const LONE_LOW: [u16; 2] = [0x61, 0xDC00];
+const REPLACED: [u16; 2] = [0x61, 0xFFFD];
+
+fn content(vol: &Volume<&[u8]>, index: u64, name: &[u16]) -> Option<Vec<u8>> {
+    let s = vol.stream_of_units(index, AttrType::Data, name).unwrap()?;
+    let mut b = vec![0u8; usize::try_from(s.size()).unwrap()];
+    s.read_at(vol.source(), 0, &mut b).unwrap();
+    Some(b)
+}
+
+#[test]
+fn a_stream_with_an_unpaired_surrogate_in_its_name_is_opened_by_units() {
+    let mut img = common::image();
+    let rec = common::record(
+        &[
+            common::resident(0x80, "", b"main"),
+            common::resident_units(0x80, &LONE_HIGH, b"high"),
+            common::resident_units(0x80, &LONE_LOW, b"low"),
+        ],
+        true,
+    );
+    let at = common::MFT_LCN * common::CLUSTER + 3 * 1024;
+    img[at..at + 1024].copy_from_slice(&rec);
+    let vol = Volume::open(&img[..]).unwrap();
+    assert_eq!(content(&vol, 3, &LONE_HIGH).unwrap(), b"high");
+    assert_eq!(content(&vol, 3, &LONE_LOW).unwrap(), b"low");
+    assert_eq!(content(&vol, 3, &[]).unwrap(), b"main");
+    assert_eq!(content(&vol, 3, &REPLACED), None);
+    assert_eq!(content(&vol, 3, &[0x61]), None);
+}
+
+#[test]
+fn a_listed_stream_with_an_unpaired_surrogate_in_its_name_is_opened_by_units() {
+    let base = fileref(LIST_BASE, 1);
+    let ext = fileref(LIST_EXT, 1);
+    let mut list = list_entry(0x80, 0, base, BASE_EXTENT_ID, "");
+    list.extend(common::list_entry_units(0x80, 0, ext, 1, &LONE_HIGH));
+    let cfg = ListCfg {
+        list_value: Some(list),
+        extra: vec![(
+            5,
+            common::record_ext(
+                &[common::resident_units(0x80, &LONE_HIGH, b"spilled")],
+                true,
+                1,
+                base,
+            ),
+        )],
+        ..ListCfg::default()
+    };
+    let img = common::list_image(&cfg);
+    let vol = Volume::open(&img[..]).unwrap();
+    assert_eq!(content(&vol, LIST_BASE, &LONE_HIGH).unwrap(), b"spilled");
+    assert_eq!(content(&vol, LIST_BASE, &LONE_LOW), None);
+    assert_eq!(content(&vol, LIST_BASE, &REPLACED), None);
+}

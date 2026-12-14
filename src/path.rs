@@ -38,14 +38,18 @@
 //!   reference is checked against the target record's sequence number (stale is
 //!   `Invalid("stale file reference")`), and the target must be in use.
 //! - A reparse point is [`Error::Unsupported`]: file attribute bit 0x400 in the entry's
-//!   `$FILE_NAME` flags, or a `$REPARSE_POINT` (0xC0) attribute in the **base** record (one that
-//!   lives only in an extension record is not seen). Checked on every component, the last included.
+//!   `$FILE_NAME` flags, a `$REPARSE_POINT` (0xC0) attribute in the base record, or an entry of
+//!   type 0xC0 in the base record's `$ATTRIBUTE_LIST` (the attribute lives in an extension record,
+//!   which is not read). Checked on every component, the last included. When neither the flag nor
+//!   the base record decides it, the list is read and walked whole, under the caps of
+//!   [`Volume::stream_of`] (list value [`crate::volume::MAX_LIST_BYTES`], entries
+//!   [`crate::attrlist::MAX_ENTRIES`]), and a malformed list is an error.
 
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use crate::Error;
-use crate::attr::{self, AttrType};
+use crate::attr::AttrType;
 use crate::dir::{DirEntry, Directory};
 use crate::filename::Namespace;
 use crate::record::FileRecord;
@@ -245,15 +249,6 @@ pub struct Resolved {
     pub record: FileRecord,
 }
 
-fn is_reparse(record: &FileRecord) -> Result<bool, Error> {
-    for item in attr::walk(record.attributes_region()) {
-        if item?.attr_type() == AttrType::ReparsePoint {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// Resolve `path` (components split on `\` and `/`) from the root directory; `Ok(None)` when a
 /// component is missing. See the module documentation for every rule.
 ///
@@ -261,7 +256,8 @@ fn is_reparse(record: &FileRecord) -> Result<bool, Error> {
 ///
 /// [`Error::Invalid`] for `..`, a stale reference, a record not in use or a non-directory used as
 /// one; [`Error::Limit`] past [`MAX_DEPTH`] components; [`Error::Unsupported`] for a reparse
-/// point; record, index and stream errors.
+/// point; record, index, attribute-list and stream errors ([`Error::Corrupt`] for a malformed
+/// `$ATTRIBUTE_LIST` of a component, [`Error::Limit`] for one past the caps).
 pub fn resolve<S: ByteSource>(
     volume: &Volume<S>,
     upcase: &UpCase,
@@ -295,7 +291,7 @@ pub fn resolve<S: ByteSource>(
         if !record.in_use() {
             return Err(Error::Invalid("file record not in use"));
         }
-        if reparse_flag || is_reparse(&record)? {
+        if reparse_flag || volume.has_attribute(&record, AttrType::ReparsePoint)? {
             return Err(Error::Unsupported("reparse point"));
         }
     }

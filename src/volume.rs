@@ -11,7 +11,7 @@
 //! - Record 0 is the `$MFT` record: its location comes from the boot sector (LIBFSNTFS 4), and its
 //!   unnamed `$DATA` runs describe the whole MFT. A record 0 that carries an `$ATTRIBUTE_LIST` is
 //!   `Unsupported` (the `$MFT` stream is needed to read any extension record).
-//! - [`Volume::stream_of`] follows an `$ATTRIBUTE_LIST` (row `ntfs.attrlist`); [`Volume::stream`],
+//! - [`Volume::stream_of`] and [`Volume::stream_of_units`] follow an `$ATTRIBUTE_LIST` (row `ntfs.attrlist`); [`Volume::stream`],
 //!   which is given only a record and so cannot name the record's index, still refuses a record
 //!   that has one. Only the list's own entries are followed: an extension record's own list is
 //!   ignored, and each distinct extension record is read once, so no cycle can loop. At most
@@ -574,7 +574,7 @@ impl<S: ByteSource> Volume<S> {
         if !record.in_use() {
             return Err(Error::Corrupt("record 0 is not in use"));
         }
-        let mft = find_stream(&record, &boot, AttrType::Data, "")?
+        let mft = find_stream(&record, &boot, AttrType::Data, &[])?
             .ok_or(Error::Corrupt("record 0 has no data stream"))?;
         Ok(Self { source, boot, mft })
     }
@@ -623,7 +623,7 @@ impl<S: ByteSource> Volume<S> {
         if !record.in_use() {
             return Err(Error::Invalid("record not in use"));
         }
-        find_stream(record, &self.boot, ty, name)
+        find_stream(record, &self.boot, ty, &units(name))
     }
 
     /// The stream of type `ty` and `name` in record number `index`, following the record's
@@ -634,7 +634,8 @@ impl<S: ByteSource> Volume<S> {
     ///
     /// `name` is matched **case-sensitively**, unit for unit. NTFS compares stream names
     /// case-insensitively (unverified; no `$UpCase` is consulted here), so `"ADS"` does not find
-    /// a stream stored as `"ads"`.
+    /// a stream stored as `"ads"`. A stored name with an unpaired surrogate has no `&str` form;
+    /// use [`stream_of_units`](Self::stream_of_units) for it.
     ///
     /// # Errors
     ///
@@ -647,6 +648,23 @@ impl<S: ByteSource> Volume<S> {
     /// [`MAX_EXTENSION_RECORDS`], [`MAX_LIST_BYTES`] or the entry cap of
     /// [`attrlist::MAX_ENTRIES`].
     pub fn stream_of(&self, index: u64, ty: AttrType, name: &str) -> Result<Option<Stream>, Error> {
+        self.stream_of_units(index, ty, &units(name))
+    }
+
+    /// As [`stream_of`](Self::stream_of), with the name given as UTF-16 code units, so a stored
+    /// name that is not valid UTF-16 (an unpaired surrogate) can be opened. The units are compared
+    /// one for one with the stored name, with no decoding, replacement or case folding; an empty
+    /// slice names the unnamed stream.
+    ///
+    /// # Errors
+    ///
+    /// As [`stream_of`](Self::stream_of).
+    pub fn stream_of_units(
+        &self,
+        index: u64,
+        ty: AttrType,
+        name: &[u16],
+    ) -> Result<Option<Stream>, Error> {
         let record = self.read_record(index)?;
         self.stream_in(&record, index, ty, name)
     }
@@ -668,7 +686,7 @@ impl<S: ByteSource> Volume<S> {
         let index = reference.index();
         let record = self.read_record(index)?;
         reference.check_against(&record)?;
-        self.stream_in(&record, index, ty, name)
+        self.stream_in(&record, index, ty, &units(name))
     }
 
     pub(crate) fn stream_in(
@@ -676,7 +694,7 @@ impl<S: ByteSource> Volume<S> {
         record: &FileRecord,
         index: u64,
         ty: AttrType,
-        name: &str,
+        name: &[u16],
     ) -> Result<Option<Stream>, Error> {
         if !record.in_use() {
             return Err(Error::Invalid("record not in use"));
@@ -699,14 +717,14 @@ impl<S: ByteSource> Volume<S> {
         index: u64,
         list: &Attribute<'_>,
         ty: AttrType,
-        name: &str,
+        name: &[u16],
     ) -> Result<Option<Stream>, Error> {
         let value = self.list_value(list)?;
         let mut wanted = Vec::new();
         let mut distinct: Vec<u64> = Vec::new();
         for item in attrlist::walk(&value) {
             let entry = item?;
-            if entry.type_code() == ty.code() && entry.name().units().eq(name.encode_utf16()) {
+            if entry.type_code() == ty.code() && entry.name().units().eq(name.iter().copied()) {
                 // Only the records that hold the requested stream count against the cap: a file
                 // with many records for other streams still serves a small one.
                 let at = entry.reference().index();
@@ -778,6 +796,29 @@ impl<S: ByteSource> Volume<S> {
             }
             many => Stream::from_extents(many, &self.boot).map(Some),
         }
+    }
+
+    /// Whether the file whose base record is `record` has an attribute of type `ty`: one in the
+    /// record itself, or an entry of that type in its `$ATTRIBUTE_LIST`. An entry's type field
+    /// (offset 0) is that of the attribute it describes, so no extension record is read, and the
+    /// entry's reference, id and sequence number are not checked. The whole list is walked, so a
+    /// malformed one is an error even when a matching entry precedes the fault. The list is not
+    /// consulted when the record itself holds such an attribute.
+    pub(crate) fn has_attribute(&self, record: &FileRecord, ty: AttrType) -> Result<bool, Error> {
+        for item in attr::walk(record.attributes_region()) {
+            if item?.attr_type() == ty {
+                return Ok(true);
+            }
+        }
+        let Some(list) = find_list(record)? else {
+            return Ok(false);
+        };
+        let value = self.list_value(&list)?;
+        let mut found = false;
+        for entry in attrlist::walk(&value) {
+            found |= entry?.type_code() == ty.code();
+        }
+        Ok(found)
     }
 
     /// The value of an `$ATTRIBUTE_LIST` attribute, resident or read through its runs.
@@ -1014,6 +1055,11 @@ pub struct VolumeInfo {
     pub flags: VolumeFlags,
 }
 
+/// The UTF-16 code units of `name`.
+fn units(name: &str) -> Vec<u16> {
+    name.encode_utf16().collect()
+}
+
 /// The `$ATTRIBUTE_LIST` attribute of `record`, if any; two of them are corrupt.
 fn find_list(record: &FileRecord) -> Result<Option<Attribute<'_>>, Error> {
     let mut found = None;
@@ -1033,7 +1079,7 @@ fn find_stream(
     record: &FileRecord,
     boot: &BootSector,
     ty: AttrType,
-    name: &str,
+    name: &[u16],
 ) -> Result<Option<Stream>, Error> {
     let mut found = None;
     for item in attr::walk(record.attributes_region()) {
@@ -1043,7 +1089,7 @@ fn find_stream(
         }
         if found.is_none()
             && attribute.attr_type() == ty
-            && attribute.name().units().eq(name.encode_utf16())
+            && attribute.name().units().eq(name.iter().copied())
         {
             found = Some(Stream::from_attribute(&attribute, boot)?);
         }

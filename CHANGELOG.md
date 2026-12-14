@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `Volume::stream_of_units` opens a stream by its name as UTF-16 code units, so a stored name with an unpaired surrogate
+  can be read. `Volume::stream_of` delegates to it.
+- `path::resolve` now refuses a reparse point whose `$REPARSE_POINT` attribute lives in an extension record: it reads the
+  component's `$ATTRIBUTE_LIST` (entry types only). A component with a malformed or oversize list is now an error from
+  `resolve`.
+
 ## 0.1.0 (2026-12-05)
 
 Initial MVP release, published to crates.io.

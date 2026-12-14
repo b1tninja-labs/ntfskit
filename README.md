@@ -113,7 +113,7 @@ fn main() {
 }
 ```
 
-For a file whose attributes spill into extension records `Volume::stream_of` follows `$ATTRIBUTE_LIST`; directory
+For a file whose attributes spill into extension records `Volume::stream_of` (or `stream_of_units`, for a stream name given as UTF-16 code units) follows `$ATTRIBUTE_LIST`; directory
 listing lives in `ntfskit::dir`; path resolution and `$UpCase` case folding in `ntfskit::path`. The API is not stable.
 
 ## Develop

@@ -38,6 +38,11 @@ fn pad8(v: &mut Vec<u8>) {
 /// A resident attribute with an optional UTF-16 name.
 pub fn resident(ty: u32, name: &str, value: &[u8]) -> Vec<u8> {
     let units: Vec<u16> = name.encode_utf16().collect();
+    resident_units(ty, &units, value)
+}
+
+/// As [`resident`], with the name as UTF-16 code units (which need not be valid UTF-16).
+pub fn resident_units(ty: u32, units: &[u16], value: &[u8]) -> Vec<u8> {
     let name_off = 24usize;
     let value_off = (name_off + units.len() * 2).next_multiple_of(8);
     let mut a = vec![0u8; value_off];
@@ -496,6 +501,17 @@ pub fn fileref(index: u64, sequence: u16) -> u64 {
 /// One `$ATTRIBUTE_LIST` entry (name at offset 26, entry padded to 8).
 pub fn list_entry(ty: u32, starting_vcn: u64, reference: u64, id: u16, name: &str) -> Vec<u8> {
     let units: Vec<u16> = name.encode_utf16().collect();
+    list_entry_units(ty, starting_vcn, reference, id, &units)
+}
+
+/// As [`list_entry`], with the name as UTF-16 code units.
+pub fn list_entry_units(
+    ty: u32,
+    starting_vcn: u64,
+    reference: u64,
+    id: u16,
+    units: &[u16],
+) -> Vec<u8> {
     let len = (26 + units.len() * 2).next_multiple_of(8);
     let mut e = vec![0u8; len];
     put32(&mut e, 0, ty);
