@@ -7,6 +7,11 @@
 - `path::resolve` now refuses a reparse point whose `$REPARSE_POINT` attribute lives in an extension record: it reads the
   component's `$ATTRIBUTE_LIST` (entry types only). A component with a malformed or oversize list is now an error from
   `resolve`.
+- `ntfskit-cli` (fixes to what 0.1.0 shipped, from a security review): 8.3 short-name aliases no longer let one extracted
+  file replace or merge with another; DOS-only names are listed and extracted; control and bidi characters in volume
+  names are escaped in output and replaced in file names; name de-duplication is no longer quadratic; the skip list is
+  bounded; one bad file no longer aborts `extract` (it exits 2 at the end); the backup GPT is used only behind a
+  protective MBR.
 
 ## 0.1.0 (2026-12-05)
 
