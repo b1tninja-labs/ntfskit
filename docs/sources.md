@@ -484,3 +484,11 @@ Choices, all unverified on a real volume unless stated:
 - The hostile sweeps now also cover compressed streams, reads past 4,096 bytes with extent tiling, `UpCase::load`,
   `mirror_report`, `volume_info`, and the manifest (no dependencies) and lock file are checked.
 
+### Reparse points listed only in `$ATTRIBUTE_LIST` (2026-12-13)
+
+`path.rs` treats a file as having a `$REPARSE_POINT` if the base record holds an attribute of type 0xC0 or its
+`$ATTRIBUTE_LIST` has an entry whose type field (offset 0; LIBFSNTFS 6.3 and FLATCAP `attribute_list.html`) is 0xC0. No
+extension record is read, and the entry's reference, id and sequence are not checked, so a stale entry still refuses the
+path. The list is walked whole under the 1 MiB and 1,024-entry caps, and a malformed list is an error. Derived images
+only; not checked on a real volume.
+
