@@ -104,6 +104,7 @@ Reads the volume from a GPT partition of a VHDX through [`vhdkit`](https://crate
 [`diskkit`](https://crates.io/crates/diskkit) (optional dependencies; path dependencies `../../vhdkit` and
 `../../diskkit` in the repository). The chain follows
 `ntfskit-realimage/tests/real_volume.rs`: GPT header at LBA 1 with 512-byte logical blocks (4Kn disks are not handled),
+the backup GPT in the last block if the primary does not parse or verify (one warning line on stderr),
 `--partition N` is the Nth *used* GPT entry counted from 1, `--partition largest` the largest. `--offset` and `--length`
 do not combine with `--vhdx`. Cargo lists the two optional dependencies in `Cargo.lock` even when the feature is off,
 and in a clone it cannot load the manifest without the sibling checkouts. Without the feature, `--vhdx` and
@@ -124,7 +125,8 @@ Honest limits:
   follows the library on derived images, not that Windows agrees.
 - No partition-table parsing without the `image` feature. 4Kn sectors are untested.
 - `--vhdx` / `--partition` are tested on a small derived VHDX holding a GPT disk, not on a Windows-written one. The GPT
-  header and entry-array CRCs are checked; a damaged primary GPT is refused (the backup GPT is not used).
+  header and entry-array CRCs are checked; a damaged primary GPT is read from the backup (with a warning), and exit 2
+  means neither copy passed. The backup is looked for only in the disk's last block.
 - A stream whose name is not valid UTF-16 cannot be opened (`stat` shows it as unreadable, `extract --streams` skips it).
   `extract` copies no timestamps, no ACLs, no extended attributes. EFS-encrypted and WOF-compressed files are refused,
   as in the library. A reparse point is detected from the name flag and the base record only.
@@ -132,4 +134,4 @@ Honest limits:
 - The overwrite check and the final rename are not one atomic step: a file created by someone else in between is
   replaced on Unix and makes the rename fail on Windows.
 
-What is left: the backup GPT fallback for the `image` feature, and whatever the owner asks for. Never planned: write, repair, format or mount commands. Read-only is a design rule.
+What is left: whatever the owner asks for. Never planned: write, repair, format or mount commands. Read-only is a design rule.

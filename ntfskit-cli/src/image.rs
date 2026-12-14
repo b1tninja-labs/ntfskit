@@ -4,10 +4,12 @@
 //! The chain follows `ntfskit-realimage/tests/real_volume.rs`: the VHDX is read by position
 //! (`vhdkit`), the GPT header is at LBA 1 and the entry array at `PartitionEntryLBA`, both with
 //! 512-byte logical blocks (a 4Kn disk is not handled), and the chosen entry becomes a byte range
-//! of the virtual disk.
+//! of the virtual disk. If that primary copy does not parse or verify, the backup copy (header in
+//! the last logical block, entry array at its `PartitionEntryLBA`) is used, with a warning.
 
 use std::path::Path;
 
+use diskkit::gpt::Header;
 use ntfskit::{ByteSource, Error};
 
 use crate::Failure;
@@ -15,6 +17,9 @@ use crate::source::{PartSel, PosFile, ReadFail};
 
 /// The largest GPT entry array read: 1 MiB, as in the real-volume check.
 const MAX_ENTRY_ARRAY: usize = 1 << 20;
+
+/// The logical block size assumed for the GPT.
+const BLOCK: usize = 512;
 
 struct VhdxFile(PosFile);
 
@@ -82,31 +87,101 @@ impl ByteSource for Partition {
     }
 }
 
+/// One GPT copy whose header and entry-array CRCs passed.
+struct Gpt {
+    header: Header,
+    block: [u8; BLOCK],
+    array: Vec<u8>,
+}
+
+/// Read the GPT header at `lba` and its entry array, and check both CRCs. The one allocation is
+/// sized only after `entry_array_range` has held it to [`MAX_ENTRY_ARRAY`].
+fn read_gpt(disk: &vhdkit::disk::Image<VhdxFile>, lba: u64) -> Result<Gpt, Failure> {
+    let read = |lba: u64, buf: &mut [u8]| {
+        let at = lba
+            .checked_mul(BLOCK as u64)
+            .ok_or_else(|| Failure::bad("offset overflows"))?;
+        disk.read_at(at, buf).map_err(|e| vhdx_failure(&e))
+    };
+    // Say which of the two structures was refused; an I/O error keeps its exit code.
+    let in_part = |part: &str, f: Failure| Failure {
+        message: format!("{part}: {}", f.message),
+        ..f
+    };
+    let bad = |e: diskkit::gpt::Error| Failure::bad(e.to_string());
+
+    let mut block = [0u8; BLOCK];
+    let header = read(lba, &mut block)
+        .and_then(|()| {
+            let header = Header::parse(&block, lba).map_err(bad)?;
+            header.verify_header_crc(&block).map_err(bad)?;
+            Ok(header)
+        })
+        .map_err(|f| in_part("header", f))?;
+    let array = header
+        .entry_array_range(MAX_ENTRY_ARRAY)
+        .map_err(bad)
+        .and_then(|range| {
+            let mut array = vec![0u8; range.end];
+            read(header.partition_entry_lba, &mut array)?;
+            header
+                .verify_array_crc(&array, MAX_ENTRY_ARRAY)
+                .map_err(bad)?;
+            Ok(array)
+        })
+        .map_err(|f| in_part("entries", f))?;
+    Ok(Gpt {
+        header,
+        block,
+        array,
+    })
+}
+
+/// The backup copy: the header in the disk's last logical block. Beyond the CRCs, `diskkit`'s
+/// `examine` requires `AlternateLBA` to name LBA 1 and the array to lie between `LastUsableLBA`
+/// and this header.
+fn read_backup_gpt(disk: &vhdkit::disk::Image<VhdxFile>) -> Result<Gpt, Failure> {
+    let blocks = disk.virtual_size() / BLOCK as u64;
+    let last = blocks
+        .checked_sub(1)
+        .ok_or_else(|| Failure::bad("header: the disk is too small"))?;
+    let gpt = read_gpt(disk, last)?;
+    let copy = diskkit::gpt::Copy {
+        block: &gpt.block,
+        array: &gpt.array,
+    };
+    diskkit::gpt::examine(None, Some(copy), blocks, BLOCK, MAX_ENTRY_ARRAY)
+        .backup
+        .map_err(|e| Failure::bad(format!("header: {e}")))?;
+    Ok(gpt)
+}
+
+/// The primary GPT, or else the backup with a warning on stderr.
+fn load_gpt(disk: &vhdkit::disk::Image<VhdxFile>) -> Result<Gpt, Failure> {
+    let primary = match read_gpt(disk, 1) {
+        Ok(gpt) => return Ok(gpt),
+        // The file could not be read: not a fault of the primary copy.
+        Err(f) if f.code == 3 => return Err(f),
+        Err(f) => f.message,
+    };
+    match read_backup_gpt(disk) {
+        Ok(gpt) => {
+            eprintln!("ntfskit: warning: primary GPT {primary}; using the backup GPT");
+            Ok(gpt)
+        }
+        Err(f) => Err(Failure {
+            message: format!("gpt primary {primary}; backup {}", f.message),
+            ..f
+        }),
+    }
+}
+
 /// Open `path` as a VHDX and select the partition.
 pub fn open(path: &Path, selection: PartSel) -> Result<Partition, Failure> {
     let file = PosFile::open(path)?;
     let disk = vhdkit::disk::Image::open(VhdxFile(file), &vhdkit::disk::OpenOptions::new())
         .map_err(|e| vhdx_failure(&e))?;
-    let mut block = [0u8; 512];
-    disk.read_at(512, &mut block)
-        .map_err(|e| vhdx_failure(&e))?;
-    let header = diskkit::gpt::Header::parse(&block, 1)
-        .map_err(|e| Failure::bad(format!("gpt header: {e}")))?;
-    header
-        .verify_header_crc(&block)
-        .map_err(|e| Failure::bad(format!("gpt header: {e}")))?;
-    let range = header
-        .entry_array_range(MAX_ENTRY_ARRAY)
-        .map_err(|e| Failure::bad(format!("gpt entries: {e}")))?;
-    let mut array = vec![0u8; range.end];
-    let at = header
-        .partition_entry_lba
-        .checked_mul(512)
-        .ok_or_else(|| Failure::bad("gpt entries: array offset overflows"))?;
-    disk.read_at(at, &mut array).map_err(|e| vhdx_failure(&e))?;
-    header
-        .verify_array_crc(&array, MAX_ENTRY_ARRAY)
-        .map_err(|e| Failure::bad(format!("gpt entries: {e}")))?;
+    let Gpt { header, array, .. } = load_gpt(&disk)?;
     let mut chosen: Option<(u64, u64)> = None;
     let mut used = 0u32;
     for entry in header
