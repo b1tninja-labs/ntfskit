@@ -7,7 +7,7 @@ A command-line front end of [`ntfskit`](https://crates.io/crates/ntfskit) that r
     ntfskit stat    <image> <path> [--offset BYTES] [--json]
     ntfskit cat     <image> <path> [--stream NAME] [--offset BYTES] [--max BYTES]
     ntfskit extract <image> <path> <outdir> [--offset BYTES] [--max BYTES]
-                    [--max-total BYTES] [--max-files N] [--force] [--json]
+                    [--max-total BYTES] [--max-files N] [--force] [--streams] [--json]
     ntfskit --help | -h
     ntfskit --version
 
@@ -39,11 +39,16 @@ does not. Build and test it from this directory:
   allocation, every `$DATA` stream (named ones too) with its size, residency and compressed, sparse and encrypted
   flags, the `$FILE_NAME` names (non-DOS), the reparse flag, and the four `$STANDARD_INFORMATION` times. Each time is
   printed as the raw FILETIME and as ISO-8601 UTC with seven fractional digits ([MS-DTYP] 2.3.3: 100 ns ticks since
-  1601-01-01), or `out of range` when the year passes 9999. Only the base record is read for these attributes.
+  1601-01-01), or `out of range` when the year passes 9999. When the file has an
+  `$ATTRIBUTE_LIST`, names, times and named streams are also read from its extension records (at most 64, list at most
+  1 MiB); a record that is not in use, does not point back to this file or has a stale sequence number is refused with
+  exit 2.
 - `cat`: the unnamed (or `--stream NAME`) `$DATA` bytes to stdout, in 1 MiB chunks. Refuses a stream over `--max`
   (default 64 MiB) with exit 2 before writing anything.
 - `extract`: copies a file or a directory tree into `<outdir>` (created if missing). `\docs` lands in `outdir/docs/`;
-  the root `\` lands in `outdir/` itself. Only the unnamed data stream is copied.
+  the root `\` lands in `outdir/` itself. Only the unnamed data stream is
+  copied unless `--streams` is given; each named stream then goes to `<name>~<stream>` (`~<stream>` for the root),
+  sanitized like any name and counted against the same caps.
 
 Paths use `\` or `/`; the root is `\`. Case folds with the volume's `$UpCase`; if it cannot be loaded the tool says so on
 stderr and folds ASCII only.
@@ -120,12 +125,11 @@ Honest limits:
 - No partition-table parsing without the `image` feature. 4Kn sectors are untested.
 - `--vhdx` / `--partition` are tested on a small derived VHDX holding a GPT disk, not on a Windows-written one. The GPT
   header and entry-array CRCs are checked; a damaged primary GPT is refused (the backup GPT is not used).
-- `stat` does not follow an `$ATTRIBUTE_LIST` into extension records for names, times or the list of named streams
-  (stream sizes do go through the list-aware reader). `extract` copies only the unnamed data stream, no timestamps,
-  no ACLs, no extended attributes. EFS-encrypted and WOF-compressed files are refused, as in the library.
+- A stream whose name is not valid UTF-16 cannot be opened (`stat` shows it as unreadable, `extract --streams` skips it).
+  `extract` copies no timestamps, no ACLs, no extended attributes. EFS-encrypted and WOF-compressed files are refused,
+  as in the library. A reparse point is detected from the name flag and the base record only.
 - An I/O failure in the middle of a read (exit 3 from the volume source) is mapped in code but not exercised by a test.
 - The overwrite check and the final rename are not one atomic step: a file created by someone else in between is
   replaced on Unix and makes the rename fail on Windows.
 
-What is left: the backup GPT fallback for the `image` feature, `extract` of named streams as a flag, and whatever the
-owner asks for. Never planned: write, repair, format or mount commands. Read-only is a design rule.
+What is left: the backup GPT fallback for the `image` feature, and whatever the owner asks for. Never planned: write, repair, format or mount commands. Read-only is a design rule.

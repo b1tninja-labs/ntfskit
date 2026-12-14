@@ -91,12 +91,12 @@ A separate crate (its own workspace, no third-party dependency, hand-written arg
   caps that only an explicit flag raises (64 MiB per file, 1 GiB and 100,000 files per `extract`), sanitized extraction
   names kept inside the output directory, reparse points skipped and reported, no overwrite without `--force`, FILETIME to
   ISO-8601 with checked arithmetic ([MS-DTYP] 2.3.3). Optional non-default feature `image`: `--vhdx FILE` and
-  `--partition N|largest` through `vhdkit` and `diskkit` (published; path dependencies in the repository). 51 tests (53 with the
-  feature), each shown to fail under mutation; a manual read-only run of `info`, `stat` and a capped `cat` against the real
-  Windows Server 2025 image on 2026-12-05 worked.
-- **Left:** a test image for the `image` feature's partition selection (only its failure paths are tested); `stat` reads
-  names and times from the base record only; extraction of named streams; hard-link names beyond the first; 4Kn sectors;
-  `--help` examples; a default build from a clone that resolves without the sibling checkouts (the optional path
-  dependencies must exist for cargo to load the manifest; this also blocks the CLI steps of `release.yml`). No write, repair or format command, ever: read-only is a
-  design rule.
+  `--partition N|largest` through `vhdkit` and `diskkit` (published; path dependencies in the repository), GPT CRCs
+  checked. `stat` follows `$ATTRIBUTE_LIST`; `extract --streams` writes named streams. Tests (default and `image`
+  feature) use derived images and were shown to fail under mutation; a manual read-only run of `info`, `stat` and a capped
+  `cat` against the real Windows Server 2025 image on 2026-12-05 worked.
+- **Left:** the backup GPT fallback; stream names that are not valid UTF-16 (the library's `stream_of` takes `&str`);
+  reparse detection from extension records; 4Kn sectors; `--help` examples; a default build from a clone that resolves
+  without the sibling checkouts (the optional path dependencies must exist for cargo to load the manifest; the
+  workflows check the siblings out). No write, repair or format command, ever: read-only is a design rule.
 
