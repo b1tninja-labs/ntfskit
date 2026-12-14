@@ -39,6 +39,18 @@ fn vhdx_failure(e: &vhdkit::Error) -> Failure {
     }
 }
 
+/// Only the file failing is an I/O error; anything else is a bad image (exit code 2, not 3).
+const fn read_failure(e: &vhdkit::Error) -> Error {
+    match *e {
+        vhdkit::Error::Truncated => Error::Truncated,
+        vhdkit::Error::Invalid(what) => Error::Invalid(what),
+        vhdkit::Error::Unsupported(what) => Error::Unsupported(what),
+        vhdkit::Error::Corrupt(what) => Error::Corrupt(what),
+        vhdkit::Error::Limit(what) => Error::Limit(what),
+        vhdkit::Error::Source => Error::Source,
+    }
+}
+
 /// One partition of a virtual disk, as an `ntfskit` byte source.
 pub struct Partition {
     disk: vhdkit::disk::Image<VhdxFile>,
@@ -66,7 +78,7 @@ impl ByteSource for Partition {
         }
         self.disk
             .read_at(self.offset + offset, buf)
-            .map_err(|_| Error::Source)
+            .map_err(|e| read_failure(&e))
     }
 }
 

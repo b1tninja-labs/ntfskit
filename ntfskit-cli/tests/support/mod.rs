@@ -28,6 +28,9 @@
 //! - with [`Opts::deep`]: a chain of that many directories `d` below the root, then `leaf.txt`.
 #![allow(dead_code)]
 
+#[cfg(feature = "image")]
+pub mod disk;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
