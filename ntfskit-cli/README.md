@@ -51,8 +51,9 @@ unused.
 ## Commands
 
 - `info`: boot geometry, MFT size, NTFS version, volume flags (dirty), and the state of the `$MFTMirr` comparison.
-- `ls`: one line per entry, `record  d|f  size  name`. The DOS (8.3) twin of a long name is not listed. The size comes
-  from the entry's own record, not from the possibly stale copy in the index.
+- `ls`: one line per entry, `record  d|f  size  name`. The DOS (8.3) twin of a long name is not listed (`extract` does
+  not copy it either); a DOS-namespace entry with no long name for the same file in that directory is listed and copied.
+  The size comes from the entry's own record, not from the possibly stale copy in the index.
 - `stat`: record number, sequence, directory or file, in-use flag, hard link count, the unnamed stream's size and
   allocation, every `$DATA` stream (named ones too) with its size, residency and compressed, sparse and encrypted
   flags, the `$FILE_NAME` names (non-DOS), the reparse flag, and the four `$STANDARD_INFORMATION` times. Each time is
@@ -74,6 +75,10 @@ stderr and folds ASCII only.
 `--json` (info, ls, stat, extract) prints one JSON document on one line, keys in a fixed order, strings escaped per
 RFC 8259; an unpaired UTF-16 surrogate in a name prints as U+FFFD. Errors are never JSON: they are one line on stderr.
 
+Names come from the image, so they are never written raw: in text output and on stderr, control characters (C0, DEL,
+C1) and bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) are shown as `\u{...}`; in
+JSON they are `\u....` escapes. `cat` writes the file's bytes as they are.
+
 ### Locating the volume
 
 `--offset BYTES` is where the NTFS volume starts inside the image file (default 0). **ntfskit-cli does not read
@@ -84,24 +89,41 @@ window; by default the window runs to the end of the file.
 ### `extract` and hostile input
 
 NTFS names can hold characters, device names and shapes a host file system must not receive. Every name is sanitized
-before it is joined to its directory: control characters and `<>:"/\|?*` become `_`, a trailing dot or space becomes
-`_` (so `.` and `..` cannot occur), a Windows device name (`CON`, `NUL`, `COM1`, ...) gets a leading `_`, an empty name
-becomes `_`, a name over 200 bytes is cut, and names that collide after sanitizing (case-insensitively) get `~1`, `~2`.
-The join is then checked to be exactly one plain component directly below its directory. Reparse points are never
-followed (they are skipped and reported), a directory that lists itself or an ancestor is skipped, stale references and
-records not in use are skipped. Limits, all refused with exit 2 and a one-line message:
+before it is joined to its directory: control characters, bidirectional controls and `<>:"/\|?*` become `_`, a
+trailing dot or space becomes `_` (so `.` and `..` cannot occur), a Windows device name (`CON`, `NUL`, `COM1`, `COM¹`,
+`CONIN$`, ...) gets a leading `_`, an empty name becomes `_`, a name over 200 bytes is cut, and names that collide after
+sanitizing (case-insensitively) get `~1`, `~2`. The join is then checked to be exactly one plain component directly below
+its directory.
+
+A host with 8.3 names also answers to a short alias: after `longfilename.txt` is written, `LONGFI~1.TXT` names the same
+file. When something already answers to a name, `extract` asks the host what it is really called; if that differs by
+more than case, the name counts as taken and the entry gets `~N`, with `--force` too, for files, directories and streams.
+
+Reparse points are never followed, whether the `$REPARSE_POINT` is in the file's record or only named by its
+`$ATTRIBUTE_LIST`. They, a directory that lists itself or an ancestor, stale references, records not in use and stream
+names that are not UTF-16 are skipped and reported; these alone leave the exit code 0.
+
+A **bad entry** does not stop the run: an unreadable record, a torn or corrupt file or directory, an encrypted or
+unsupported stream, a file over `--max`, a directory nested too deep. It is reported as skipped, the rest is extracted,
+and the exit code is 2. If the path named on the command line is itself the bad file, that is the one-line error. The
+report keeps the first 10,000 skips (paths cut to 1,024 bytes) and counts the rest: a last line on stderr, or
+`skipped_omitted` in JSON.
+
+Limits (the three that bound the whole run stop it at once, with exit 2 and a one-line message, as does a failure to
+write the output):
 
 | limit | default | flag |
 | --- | --- | --- |
 | bytes in one file | 64 MiB | `--max` |
-| bytes in all | 1 GiB | `--max-total` |
+| bytes written in all, those of removed partial files too | 1 GiB | `--max-total` |
 | files and directories created | 100,000 | `--max-files` |
 | directory nesting | 64 | fixed |
-| directory entries looked at | 1,000,000 | fixed |
+| directory entries looked at, DOS twins included | 1,000,000 | fixed |
 
 Each file is written under a temporary name (`.ntfskit-tmp-...`) in its destination directory and renamed when
 complete; a failure removes the temporary file, so no partial file is left. Files finished before a later refusal stay.
-An existing file is never overwritten without `--force`. The volume is only ever read.
+An existing file is never overwritten without `--force`, and with it is replaced by the rename alone: if that fails the
+old file is still there (on Windows a read-only file is such a case: exit 3). The volume is only ever read.
 
 ## Exit codes
 
@@ -109,7 +131,7 @@ An existing file is never overwritten without `--force`. The volume is only ever
 | --- | --- |
 | 0 | ok |
 | 1 | usage error (bad or missing argument, unknown option) |
-| 2 | the volume, the path or a cap is bad (an `ntfskit::Error`, a missing path, a refusal over a limit) |
+| 2 | the volume, the path or a cap is bad (an `ntfskit::Error`, a missing path, a refusal over a limit), or `extract` could not copy some entries |
 | 3 | I/O error (the image cannot be opened or read, stdout or the output directory cannot be written) |
 
 ## Feature `image` (not default)
@@ -121,9 +143,16 @@ An existing file is never overwritten without `--force`. The volume is only ever
 Reads the volume from a GPT partition of a VHDX through [`vhdkit`](https://crates.io/crates/vhdkit) and
 [`diskkit`](https://crates.io/crates/diskkit) (optional dependencies, from crates.io). The chain follows
 `ntfskit-realimage/tests/real_volume.rs`: GPT header at LBA 1 with 512-byte logical blocks (4Kn disks are not handled),
-the backup GPT in the last block if the primary does not parse or verify (one warning line on stderr),
-`--partition N` is the Nth *used* GPT entry counted from 1, `--partition largest` the largest. `--offset` and `--length`
-do not combine with `--vhdx`. Cargo lists the two optional dependencies in `Cargo.lock` even when the feature is off.
+the backup GPT in the last block if the primary does not parse or verify (one warning line on stderr) and LBA 0 holds a
+protective MBR,
+`--partition N` is the Nth *used* GPT entry counted from 1, `--partition largest` the largest. A used entry whose range
+is bad is skipped with a warning (it keeps its number), and is an error only when it is the one asked for. `--offset` and
+`--length` do not combine with `--vhdx`.
+
+The protective MBR is required because a disk reformatted with a legacy MBR can keep a stale backup GPT: `diskkit`'s
+`docs/sources.md` records this from UEFI 2.10, 5.3.2 ("check LBA 0 for a protective MBR"). The check is `diskkit`'s MBR
+parser: the signature, records inside the disk and not overlapping, and one of type 0xEE. If LBA 0 cannot be read or
+fails that, the backup is not used. Cargo lists the two optional dependencies in `Cargo.lock` even when the feature is off.
 Without the feature, `--vhdx` and `--partition` are usage errors, and the default build links only `ntfskit`.
 
 ## Status
@@ -142,12 +171,16 @@ Honest limits:
 - No partition-table parsing without the `image` feature. 4Kn sectors are untested.
 - `--vhdx` / `--partition` are tested on a small derived VHDX holding a GPT disk, not on a Windows-written one. The GPT
   header and entry-array CRCs are checked; a damaged primary GPT is read from the backup (with a warning), and exit 2
-  means neither copy passed. The backup is looked for only in the disk's last block.
+  means neither copy passed, or the backup was ruled out by LBA 0. The backup is looked for only in the disk's last
+  block, and a good primary GPT is used whatever LBA 0 holds.
 - A stream whose name is not valid UTF-16 cannot be opened (`stat` shows it as unreadable, `extract --streams` skips it).
   `extract` copies no timestamps, no ACLs, no extended attributes. EFS-encrypted and WOF-compressed files are refused,
-  as in the library. A reparse point is detected from the name flag and the base record only.
+  as in the library.
+- 8.3 aliases are recognized where the host reports a file's long name (Windows). A Linux mount of a file system with
+  short names (vfat) does not, so an alias there is not recognized. The end-to-end test of the alias case runs only when
+  the temporary directory is on a volume that creates 8.3 names; the decision itself is unit-tested everywhere.
 - An I/O failure in the middle of a read (exit 3 from the volume source) is mapped in code but not exercised by a test.
 - The overwrite check and the final rename are not one atomic step: a file created by someone else in between is
-  replaced on Unix and makes the rename fail on Windows.
+  replaced, on Windows as on Unix.
 
 What is left: whatever the owner asks for. Never planned: write, repair, format or mount commands. Read-only is a design rule.

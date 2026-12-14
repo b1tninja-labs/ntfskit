@@ -27,7 +27,9 @@
 //!   that lists itself as `.` and as `again`);
 //! - with [`Opts::deep`]: a chain of that many directories `d` below the root, then `leaf.txt`;
 //! - with [`Opts::lists`], [`Opts::many_links`] and [`Opts::ads`]: files with `$ATTRIBUTE_LIST`s
-//!   and named streams, see [`list_fixtures`], [`many_fixture`] and [`ads_fixtures`].
+//!   and named streams, see [`list_fixtures`], [`many_fixture`] and [`ads_fixtures`];
+//! - with [`Opts::review`] and [`Opts::fan`]: hostile directories, see [`review_fixtures`] and
+//!   [`fan_fixture`].
 #![allow(dead_code)]
 
 #[cfg(feature = "image")]
@@ -84,6 +86,11 @@ pub struct Opts {
     pub many_links: u32,
     /// Add directory `s` of named streams, and a named stream `rs` on the root.
     pub ads: bool,
+    /// Add directories `al8`, `dos`, `esc`, `rp` and `bad` (do not combine with `deep`,
+    /// `many_links` or `lists`, which use the same records).
+    pub review: bool,
+    /// Add directory `fan`, whose tree has 12,800 reparse points below 1,831 directories.
+    pub fan: bool,
 }
 
 /// The raw timestamps of `\hello.txt`'s `$STANDARD_INFORMATION`: created at the Unix epoch,
@@ -466,6 +473,13 @@ pub fn build(opts: Opts) -> Vec<u8> {
         root_entries.push(entry(root, "many.txt", 59, 1));
         many_fixture(opts.many_links, &mut recs);
     }
+    if opts.review {
+        review_fixtures(&mut v, &mut root_entries, &mut recs);
+    }
+    if opts.fan {
+        root_entries.push(entry(root, "fan", 90, 1));
+        fan_fixture(&mut recs);
+    }
     if opts.ads {
         root_entries.push(entry(root, "s", 11, 1));
         ads_fixtures(&mut recs);
@@ -752,6 +766,150 @@ fn ads_fixtures(recs: &mut Vec<(u64, Vec<u8>)>) {
             0x0001 | 0x0002,
         ),
     ));
+}
+
+/// The name of the file in `esc`: an escape sequence, a right-to-left override and a C1 CSI.
+pub const ESC_NAME: &str = "a\u{1b}[2J\u{202e}b\u{9b}.txt";
+
+/// A compressed stream of 65 units of 16 KiB: 64 sparse ones (the first 1 MiB reads as zeros),
+/// then one whose data at cluster 310 is not LZNT1, so a copy fails after its first chunk.
+fn fails_after_a_chunk() -> Vec<u8> {
+    let runs = [0x02, 0x00, 0x04, 0x21, 0x02, 0x36, 0x01, 0x01, 0x0E, 0x00];
+    let mut a = nonresident(0x80, &runs, 65 * 16 - 1, 65 * 16384);
+    a[12] = 1;
+    put16(&mut a, 34, 4);
+    a
+}
+
+/// - `al8` (100): `longfilename.txt`, `LONGFI~1.TXT`, `longdirectoryname` (with `one.txt`) and
+///   `LONGDI~1` (with `two.txt`), all Win32 names of different records;
+/// - `dos` (107): `ONLY~1.TXT`, a DOS name without a twin, and `long name.txt` with its twin;
+/// - `esc` (111): [`ESC_NAME`], which has a stream with an escape in its name, and a reparse
+///   point `r<ESC><RLO>`;
+/// - `rp` (113): `listed`, whose `$REPARSE_POINT` is only in its `$ATTRIBUTE_LIST`, and `ok.txt`;
+/// - `bad` (117): `a.lz` and `b.lz` (one record, [`fails_after_a_chunk`]), `baddir` (a corrupt
+///   index), `enc.bin` (encrypted), `torn.bin` (a run past the volume), `unreadable.bin` (no
+///   `FILE` signature) and, last, `z.txt`, which is fine.
+#[allow(clippy::too_many_lines)] // one record after another
+fn review_fixtures(v: &mut [u8], root_entries: &mut Vec<Vec<u8>>, recs: &mut Vec<(u64, Vec<u8>)>) {
+    let text = |body: &str| file(&[resident(0x80, "", body.as_bytes())]);
+    for (name, at) in [
+        ("al8", 100u64),
+        ("dos", 107),
+        ("esc", 111),
+        ("rp", 113),
+        ("bad", 117),
+    ] {
+        root_entries.push(entry(5, name, at, 1));
+    }
+    recs.push((
+        100,
+        dir_record(&[
+            entry(100, "longfilename.txt", 101, 1),
+            entry(100, "LONGFI~1.TXT", 102, 1),
+            entry(100, "longdirectoryname", 103, 1),
+            entry(100, "LONGDI~1", 104, 1),
+        ]),
+    ));
+    recs.push((101, text("first")));
+    recs.push((102, text("second")));
+    recs.push((103, dir_record(&[entry(103, "one.txt", 105, 1)])));
+    recs.push((104, dir_record(&[entry(104, "two.txt", 106, 1)])));
+    recs.push((105, text("one")));
+    recs.push((106, text("two")));
+    recs.push((
+        107,
+        dir_record(&[
+            entry(107, "long name.txt", 109, 1),
+            entry(107, "LONGNA~1.TXT", 109, 2),
+            entry(107, "ONLY~1.TXT", 108, 2),
+        ]),
+    ));
+    recs.push((108, text("only")));
+    recs.push((109, text("long")));
+    recs.push((
+        111,
+        dir_record(&[
+            entry(111, ESC_NAME, 112, 1),
+            entry_units(111, &u16s("r\u{1b}\u{202e}"), 112, 1, 0x400),
+        ]),
+    ));
+    recs.push((
+        112,
+        file(&[
+            resident(0x30, "", &file_name_key(111, &u16s(ESC_NAME), 1, 0)),
+            resident(0x80, "", b"esc"),
+            resident(0x80, "s\u{1b}\u{202e}t", b"stream"),
+        ]),
+    ));
+    recs.push((
+        113,
+        dir_record(&[entry(113, "listed", 114, 1), entry(113, "ok.txt", 116, 1)]),
+    ));
+    recs.push((
+        114,
+        file(&[
+            list_attribute(&[
+                listed(0x80, "", 0, 114, 1, 1),
+                listed(0xC0, "", 0, 115, 1, 2),
+            ]),
+            with_id(resident(0x80, "", b"behind a reparse point"), 1),
+        ]),
+    ));
+    recs.push((
+        115,
+        extension(&[with_id(resident(0xC0, "", &[0u8; 8]), 2)], 114, 1),
+    ));
+    recs.push((116, text("fine")));
+    recs.push((
+        117,
+        dir_record(&[
+            entry(117, "a.lz", 118, 1),
+            entry(117, "b.lz", 118, 1),
+            entry(117, "baddir", 119, 1),
+            entry(117, "enc.bin", 120, 1),
+            entry(117, "torn.bin", 121, 1),
+            entry(117, "unreadable.bin", 122, 1),
+            entry(117, "z.txt", 116, 1),
+        ]),
+    ));
+    recs.push((118, file(&[fails_after_a_chunk()])));
+    v[310 * CLUSTER..312 * CLUSTER].fill(0xFF);
+    recs.push((
+        119,
+        record(&[resident(0x90, "$I30", &[0u8; 4])], 0x0001 | 0x0002),
+    ));
+    let mut encrypted = resident(0x80, "", b"ciphertext");
+    put16(&mut encrypted, 12, 0x4000);
+    recs.push((120, file(&[encrypted])));
+    recs.push((
+        121,
+        file(&[nonresident(
+            0x80,
+            &[0x21, 0x01, 0x2C, 0x01, 0x21, 0x01, 0x00, 0x70, 0x00],
+            1,
+            2048,
+        )]),
+    ));
+    let mut unreadable = text("x");
+    unreadable[..4].copy_from_slice(b"BAAD");
+    recs.push((122, unreadable));
+}
+
+/// `fan` (90) to record 94: each directory lists the next one several times, and the last lists
+/// eight reparse points. No loop, but 5 * 5 * 8 * 8 * 8 = 12,800 entries to skip.
+fn fan_fixture(recs: &mut Vec<(u64, Vec<u8>)>) {
+    for (level, names) in (0..).zip([5, 5, 8, 8, 8]) {
+        let dir = 90 + level;
+        let entries: Vec<Vec<u8>> = (0..names)
+            .map(|i| {
+                let flags = if level == 4 { 0x400 } else { 0 };
+                entry_units(dir, &u16s(&format!("e{i}")), dir + 1, 1, flags)
+            })
+            .collect();
+        recs.push((dir, dir_record(&entries)));
+    }
+    recs.push((95, file(&[resident(0x80, "", b"")])));
 }
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);

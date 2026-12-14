@@ -1,5 +1,6 @@
 //! `info`, `ls`, `stat` and `cat`, and the helpers `extract` shares with them.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::Write as _;
 
@@ -13,6 +14,7 @@ use ntfskit::{ByteSource, Error};
 
 use crate::facts::{self, NameInfo, StreamInfo, Want};
 use crate::json::{self, Obj};
+use crate::text::escape;
 use crate::{Failure, emit, filetime};
 
 /// The chunk `cat` and `extract` read and write at a time.
@@ -37,7 +39,7 @@ pub fn resolve_or_fail<S: ByteSource>(
         .ok_or_else(|| Failure::bad(format!("no such file or directory: {path_text}")))
 }
 
-/// One named entry of a directory, the DOS twin of a long name left out.
+/// One named entry of a directory.
 pub struct Child {
     pub reference: FileReference,
     pub name: String,
@@ -47,22 +49,48 @@ pub struct Child {
     pub key_real: u64,
 }
 
-pub fn children<S: ByteSource>(directory: &Directory<'_, S>) -> Result<Vec<Child>, Error> {
-    let mut out = Vec::new();
+/// The entries of a directory.
+pub struct Listing {
+    /// Those to show: a DOS (8.3) twin of a long name is left out.
+    pub children: Vec<Child>,
+    /// How many entries the index holds, the twins included.
+    pub entries: u64,
+}
+
+/// A DOS-namespace entry is a twin when a non-DOS entry of the listing names the same file. One
+/// without a twin is the only name of its file and stays.
+fn drop_dos_twins(all: Vec<(Namespace, Child)>) -> Listing {
+    let entries = all.len() as u64;
+    let long: HashSet<FileReference> = all
+        .iter()
+        .filter(|(namespace, _)| *namespace != Namespace::Dos)
+        .map(|(_, child)| child.reference)
+        .collect();
+    let children = all
+        .into_iter()
+        .filter(|(namespace, child)| {
+            *namespace != Namespace::Dos || !long.contains(&child.reference)
+        })
+        .map(|(_, child)| child)
+        .collect();
+    Listing { children, entries }
+}
+
+pub fn children<S: ByteSource>(directory: &Directory<'_, S>) -> Result<Listing, Error> {
+    let mut all = Vec::new();
     for entry in directory.list()? {
         let name = entry.file_name()?;
-        // The DOS (8.3) twin of a long name is the same file: list it once.
-        if name.namespace == Namespace::Dos {
-            continue;
-        }
-        out.push(Child {
-            reference: entry.reference(),
-            name: name.name.to_string_lossy(),
-            flags: name.flags,
-            key_real: name.real,
-        });
+        all.push((
+            name.namespace,
+            Child {
+                reference: entry.reference(),
+                name: name.name.to_string_lossy(),
+                flags: name.flags,
+                key_real: name.real,
+            },
+        ));
     }
-    Ok(out)
+    Ok(drop_dos_twins(all))
 }
 
 const fn yes_no(b: bool) -> &'static str {
@@ -226,7 +254,7 @@ pub fn ls<S: ByteSource>(volume: &Volume<S>, path_text: &str, json: bool) -> Res
     let directory = Directory::open(volume, resolved.index)?;
     let mut text = String::new();
     let mut items = Vec::new();
-    for child in children(&directory)? {
+    for child in children(&directory)?.children {
         let index = child.reference.index();
         let (kind, size) = describe(volume, &child);
         if json {
@@ -246,7 +274,7 @@ pub fn ls<S: ByteSource>(volume: &Volume<S>, path_text: &str, json: bool) -> Res
                     .finish(),
             );
         } else {
-            let _ = writeln!(text, "{index:>8} {kind} {size:>12} {}", child.name);
+            let _ = writeln!(text, "{index:>8} {kind} {size:>12} {}", escape(&child.name));
         }
     }
     if json {
@@ -449,15 +477,15 @@ pub fn stat<S: ByteSource>(volume: &Volume<S>, path_text: &str, json: bool) -> R
             "  parent {} {} {}",
             n.parent,
             namespace_name(n.namespace),
-            n.name
+            escape(&n.name)
         );
     }
     let _ = writeln!(t, "data streams: {}", facts.streams.len());
     for (s, size) in facts.streams.iter().zip(&sizes) {
         let label = if s.name.is_empty() {
-            "(unnamed)"
+            "(unnamed)".into()
         } else {
-            &s.name
+            escape(&s.name)
         };
         let size = size
             .as_ref()
@@ -521,4 +549,31 @@ pub fn cat<S: ByteSource>(
     stdout
         .flush()
         .map_err(|e| Failure::io(format!("cannot write to stdout: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(namespace: Namespace, record: u64, name: &str) -> (Namespace, Child) {
+        let child = Child {
+            reference: FileReference::from_u64(record),
+            name: name.to_owned(),
+            flags: 0,
+            key_real: 0,
+        };
+        (namespace, child)
+    }
+
+    #[test]
+    fn a_dos_entry_is_dropped_only_with_a_twin_and_still_counted() {
+        let listing = drop_dos_twins(vec![
+            entry(Namespace::Win32, 1, "long name.txt"),
+            entry(Namespace::Dos, 1, "LONGNA~1.TXT"),
+            entry(Namespace::Dos, 2, "ONLY~1.TXT"),
+        ]);
+        let names: Vec<&str> = listing.children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["long name.txt", "ONLY~1.TXT"]);
+        assert_eq!(listing.entries, 3);
+    }
 }

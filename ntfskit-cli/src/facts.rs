@@ -117,6 +117,30 @@ fn list_value<S: ByteSource>(
     Ok(Some(value))
 }
 
+/// Whether the file has a `$REPARSE_POINT`: in its base record (`record`), or only listed in its
+/// `$ATTRIBUTE_LIST` (the attribute is then in an extension record, which is not read). As the
+/// library's path resolution does, under the same caps; the whole list is walked, so a malformed
+/// one is an error.
+pub fn has_reparse<S: ByteSource>(
+    volume: &Volume<S>,
+    index: u64,
+    record: &FileRecord,
+) -> Result<bool, Error> {
+    for item in attr::walk(record.attributes_region()) {
+        if item?.attr_type() == AttrType::ReparsePoint {
+            return Ok(true);
+        }
+    }
+    let Some(value) = list_value(volume, index, record)? else {
+        return Ok(false);
+    };
+    let mut found = false;
+    for entry in attrlist::walk(&value) {
+        found |= entry?.attr_type() == AttrType::ReparsePoint;
+    }
+    Ok(found)
+}
+
 /// Read extension record `at` of the base record `index` and check that it belongs to it.
 fn extension<S: ByteSource>(
     volume: &Volume<S>,

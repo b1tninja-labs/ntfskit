@@ -18,6 +18,7 @@ mod filetime;
 mod image;
 mod json;
 mod source;
+mod text;
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -74,7 +75,8 @@ volume's $UpCase table, or ASCII only (with a warning) if it cannot be loaded.
 extract sanitizes every name it creates (separators, control characters, <>:\"|?*, reserved
 device names and trailing dots or spaces become `_`), never follows a reparse point, writes
 each file under a temporary name and renames it when complete, and copies only the unnamed
-data stream unless --streams is given.
+data stream unless --streams is given. An entry that cannot be read is skipped and reported,
+the rest is extracted, and the exit code is 2.
 
 EXAMPLES:
     ntfskit info volume.img
@@ -177,7 +179,7 @@ fn main() -> ExitCode {
     match run(&raw) {
         Ok(()) => ExitCode::SUCCESS,
         Err(f) => {
-            eprintln!("ntfskit: {}", f.message);
+            eprintln!("ntfskit: {}", text::escape(&f.message));
             ExitCode::from(f.code)
         }
     }

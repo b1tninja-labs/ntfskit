@@ -5,7 +5,11 @@
 //! (`vhdkit`), the GPT header is at LBA 1 and the entry array at `PartitionEntryLBA`, both with
 //! 512-byte logical blocks (a 4Kn disk is not handled), and the chosen entry becomes a byte range
 //! of the virtual disk. If that primary copy does not parse or verify, the backup copy (header in
-//! the last logical block, entry array at its `PartitionEntryLBA`) is used, with a warning.
+//! the last logical block, entry array at its `PartitionEntryLBA`) is used, with a warning,
+//! but only if LBA 0 holds a protective MBR: a disk reformatted with a legacy MBR can keep a
+//! stale backup GPT (UEFI 2.10, 5.3.2, as `diskkit`'s `docs/sources.md` records it).
+//!
+//! A used entry whose range is bad is skipped with a warning, unless it is the selected one.
 
 use std::path::Path;
 
@@ -17,6 +21,9 @@ use crate::source::{PartSel, PosFile, ReadFail};
 
 /// The largest GPT entry array read: 1 MiB, as in the real-volume check.
 const MAX_ENTRY_ARRAY: usize = 1 << 20;
+
+/// The most bad GPT entries warned about one by one.
+const MAX_ENTRY_WARNINGS: u32 = 16;
 
 /// The logical block size assumed for the GPT.
 const BLOCK: usize = 512;
@@ -156,6 +163,25 @@ fn read_backup_gpt(disk: &vhdkit::disk::Image<VhdxFile>) -> Result<Gpt, Failure>
     Ok(gpt)
 }
 
+/// Refuse to use the backup GPT unless LBA 0 holds a protective MBR.
+fn require_protective_mbr(disk: &vhdkit::disk::Image<VhdxFile>) -> Result<(), Failure> {
+    let mut block = [0u8; BLOCK];
+    disk.read_at(0, &mut block).map_err(|e| {
+        let f = vhdx_failure(&e);
+        Failure {
+            message: format!("not used: LBA 0: {}", f.message),
+            ..f
+        }
+    })?;
+    let mbr = diskkit::mbr::Sector::parse(&block)
+        .and_then(|sector| sector.validate(disk.virtual_size() / BLOCK as u64))
+        .map_err(|e| Failure::bad(format!("not used: LBA 0: {e}")))?;
+    if mbr.protective().is_none() {
+        return Err(Failure::bad("not used: LBA 0 holds no protective MBR"));
+    }
+    Ok(())
+}
+
 /// The primary GPT, or else the backup with a warning on stderr.
 fn load_gpt(disk: &vhdkit::disk::Image<VhdxFile>) -> Result<Gpt, Failure> {
     let primary = match read_gpt(disk, 1) {
@@ -164,7 +190,7 @@ fn load_gpt(disk: &vhdkit::disk::Image<VhdxFile>) -> Result<Gpt, Failure> {
         Err(f) if f.code == 3 => return Err(f),
         Err(f) => f.message,
     };
-    match read_backup_gpt(disk) {
+    match require_protective_mbr(disk).and_then(|()| read_backup_gpt(disk)) {
         Ok(gpt) => {
             eprintln!("ntfskit: warning: primary GPT {primary}; using the backup GPT");
             Ok(gpt)
@@ -184,14 +210,29 @@ pub fn open(path: &Path, selection: PartSel) -> Result<Partition, Failure> {
     let Gpt { header, array, .. } = load_gpt(&disk)?;
     let mut chosen: Option<(u64, u64)> = None;
     let mut used = 0u32;
+    let mut bad = 0u32;
     for entry in header
         .entries(&array, MAX_ENTRY_ARRAY)
         .map_err(|e| Failure::bad(format!("gpt entries: {e}")))?
     {
-        let entry = entry.map_err(|e| Failure::bad(format!("gpt entry: {e}")))?;
-        let r = diskkit::part::ByteRange::from_gpt(&entry, 512, disk.virtual_size())
-            .map_err(|e| Failure::bad(format!("gpt entry: {e}")))?;
         used += 1;
+        let range = entry.map_err(|e| e.to_string()).and_then(|entry| {
+            diskkit::part::ByteRange::from_gpt(&entry, 512, disk.virtual_size())
+                .map_err(|e| e.to_string())
+        });
+        let r = match range {
+            Ok(r) => r,
+            Err(e) if matches!(selection, PartSel::Nth(n) if n == used) => {
+                return Err(Failure::bad(format!("gpt entry {used}: {e}")));
+            }
+            Err(e) => {
+                bad += 1;
+                if bad <= MAX_ENTRY_WARNINGS {
+                    eprintln!("ntfskit: warning: gpt entry {used}: {e}; skipped");
+                }
+                continue;
+            }
+        };
         match selection {
             PartSel::Nth(n) if n == used => chosen = Some((r.offset, r.len)),
             PartSel::Largest if chosen.is_none_or(|(_, l)| r.len > l) => {
@@ -199,6 +240,12 @@ pub fn open(path: &Path, selection: PartSel) -> Result<Partition, Failure> {
             }
             _ => {}
         }
+    }
+    if bad > MAX_ENTRY_WARNINGS {
+        eprintln!(
+            "ntfskit: warning: {} more bad gpt entries",
+            bad - MAX_ENTRY_WARNINGS
+        );
     }
     let (offset, len) = chosen.ok_or_else(|| {
         Failure::bad(format!(

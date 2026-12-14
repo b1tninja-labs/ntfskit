@@ -221,7 +221,7 @@ fn extract_a_tree_and_the_root() {
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert_eq!(
         r.out().replace(&out.join("b").replace('\\', "\\\\"), "OUT"),
-        "{\"outdir\":\"OUT\",\"files\":3,\"directories\":1,\"bytes\":2062,\"skipped\":[]}\n"
+        "{\"outdir\":\"OUT\",\"files\":3,\"directories\":1,\"bytes\":2062,\"skipped\":[],\"skipped_omitted\":0}\n"
     );
     assert_eq!(std::fs::read(out.path().join("b/big.bin")).unwrap(), big());
     assert_eq!(

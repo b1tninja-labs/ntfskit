@@ -121,6 +121,22 @@ pub fn set_backup_alternate_lba(d: &mut [u8], lba: u64) {
     seal_gpt_header(h);
 }
 
+/// Set the first and last LBA of the primary array's entry in `slot` and recompute both CRCs.
+pub fn set_entry_lbas(d: &mut [u8], slot: usize, first: u64, last: u64) {
+    let e = 2 * SECTOR + slot * 128;
+    put64(d, e + 32, first);
+    put64(d, e + 40, last);
+    let crc = diskkit::crc::crc32(&d[2 * SECTOR..2 * SECTOR + 128 * 128]);
+    let h = &mut d[SECTOR..2 * SECTOR];
+    put32(h, 88, crc);
+    seal_gpt_header(h);
+}
+
+/// Set the OS type of the MBR's first record (0xEE is the protective one).
+pub fn set_mbr_type(d: &mut [u8], os_type: u8) {
+    d[446 + 4] = os_type;
+}
+
 fn seal_gpt_header(h: &mut [u8]) {
     put32(h, 16, 0);
     let crc = diskkit::crc::crc32(&h[..92]);

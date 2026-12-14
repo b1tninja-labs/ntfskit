@@ -1,7 +1,8 @@
 //! A hand-written JSON writer: just enough for the one document each command prints.
 //!
 //! Keys appear in the order they are added, so the output is stable. Strings are escaped per
-//! RFC 8259 section 7: quote, backslash and every control character below U+0020. Text reaches
+//! RFC 8259 section 7: quote, backslash and every control character below U+0020; DEL, C1 and the
+//! bidirectional controls are escaped too, so the document is safe to print. Text reaches
 //! this module as a Rust `String`, so an unpaired UTF-16 surrogate in an NTFS name has already
 //! become U+FFFD (`Utf16Le::to_string_lossy`).
 
@@ -18,7 +19,7 @@ pub fn quote(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if u32::from(c) < 0x20 => {
+            c if crate::text::is_unsafe(c) => {
                 let _ = write!(out, "\\u{:04x}", u32::from(c));
             }
             c => out.push(c),
@@ -98,6 +99,11 @@ mod tests {
         assert_eq!(quote("x\ny\rz\t"), r#""x\ny\rz\t""#);
         assert_eq!(quote("\u{0}\u{1f}"), r#""\u0000\u001f""#);
         assert_eq!(quote("caf\u{e9}\u{fffd}"), "\"caf\u{e9}\u{fffd}\"");
+    }
+
+    #[test]
+    fn escapes_del_c1_and_bidi_controls() {
+        assert_eq!(quote("\u{7f}\u{9b}\u{202e}"), r#""\u007f\u009b\u202e""#);
     }
 
     #[test]

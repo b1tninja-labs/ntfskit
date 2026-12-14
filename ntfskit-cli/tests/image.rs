@@ -4,7 +4,9 @@
 
 mod support;
 
-use support::disk::{Part, add_backup_gpt, gpt_disk, set_backup_alternate_lba, vhdx};
+use support::disk::{
+    Part, add_backup_gpt, gpt_disk, set_backup_alternate_lba, set_entry_lbas, set_mbr_type, vhdx,
+};
 use support::{HELLO, Opts, Run, TempFile, big, build, run};
 
 #[test]
@@ -237,21 +239,77 @@ fn the_backup_entry_array_is_read_from_its_own_lba() {
     assert_from_backup(&r, "header: GPT header CRC does not match");
 }
 
+/// LBA 0 shares the lost block with the primary GPT: nothing says the disk is still a GPT disk.
 #[test]
-fn a_primary_block_that_cannot_be_read_falls_back_to_the_backup() {
+fn an_unreadable_lba_0_rules_out_the_backup() {
     let mut bytes = gpt_bytes();
     add_backup_gpt(&mut bytes, BACKUP_ARRAY_LBA);
     // VHDX block 0 holds the primary GPT; partition 2 is in block 1.
     let img = TempFile::new(&vhdx(&bytes, &[0]));
     let r = run(&["info", "--vhdx", img.arg()]);
-    assert_volume(&r, LARGE_LBA, "no");
+    assert_eq!(r.code, 2, "{}", r.stderr);
     assert!(
-        r.stderr
-            .starts_with("ntfskit: warning: primary GPT header: vhdx: "),
+        r.stderr.starts_with("ntfskit: gpt primary header: vhdx: ")
+            && r.stderr.contains("; backup not used: LBA 0: vhdx: "),
         "{}",
         r.stderr
     );
     assert_eq!(r.stderr.lines().count(), 1, "{}", r.stderr);
+}
+
+/// A disk reformatted with a legacy MBR can keep a stale backup GPT: it must not be used.
+#[test]
+fn a_backup_gpt_is_not_used_without_a_protective_mbr() {
+    for (at, value, fault) in [
+        (None, 0x07, "LBA 0 holds no protective MBR"),
+        // No 0xAA55 signature: no MBR at all.
+        (Some(510), 0xEE, "LBA 0: MBR signature"),
+    ] {
+        let mut bytes = gpt_bytes();
+        add_backup_gpt(&mut bytes, BACKUP_ARRAY_LBA);
+        set_mbr_type(&mut bytes, value);
+        if let Some(at) = at {
+            bytes[at] = 0;
+        }
+        bytes[header_byte(1)] ^= 0xFF;
+        let img = TempFile::new(&vhdx(&bytes, &[]));
+        let r = run(&["ls", "--vhdx", img.arg(), "\\"]);
+        assert_eq!(r.code, 2, "{}{}", r.stderr, r.out());
+        assert!(
+            r.stderr.contains(&format!("; backup not used: {fault}")),
+            "{}",
+            r.stderr
+        );
+        assert_eq!(r.stdout, b"");
+    }
+}
+
+/// Used entry 1 ends past the disk (or before it starts): the others are still readable.
+#[test]
+fn a_bad_gpt_entry_blocks_only_itself() {
+    for (first, last) in [(64, 1 << 40), (200, 100)] {
+        let mut bytes = gpt_bytes();
+        set_entry_lbas(&mut bytes, 0, first, last);
+        let img = TempFile::new(&vhdx(&bytes, &[]));
+        for partition in ["2", "largest"] {
+            let r = run(&["info", "--vhdx", img.arg(), "--partition", partition]);
+            assert_volume(&r, LARGE_LBA, "no");
+            assert!(
+                r.stderr.starts_with("ntfskit: warning: gpt entry 1: ")
+                    && r.stderr.ends_with("; skipped\n"),
+                "{}",
+                r.stderr
+            );
+        }
+        let r = run(&["info", "--vhdx", img.arg(), "--partition", "1"]);
+        assert_eq!(r.code, 2, "{}", r.stderr);
+        assert!(
+            r.stderr.starts_with("ntfskit: gpt entry 1: "),
+            "{}",
+            r.stderr
+        );
+        assert_eq!(r.stdout, b"");
+    }
 }
 
 #[test]
