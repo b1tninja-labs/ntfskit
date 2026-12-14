@@ -3,14 +3,15 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 
-use ntfskit::attr::{self, AttrType, Form, StandardInformation};
+use ntfskit::attr::AttrType;
 use ntfskit::dir::Directory;
-use ntfskit::filename::{FileName, Namespace};
+use ntfskit::filename::Namespace;
 use ntfskit::path::{self, FLAG_REPARSE, UpCase};
-use ntfskit::record::{FileRecord, FileReference};
+use ntfskit::record::FileReference;
 use ntfskit::volume::{MirrorState, Volume};
 use ntfskit::{ByteSource, Error};
 
+use crate::facts::{self, NameInfo, StreamInfo, Want};
 use crate::json::{self, Obj};
 use crate::{Failure, emit, filetime};
 
@@ -270,85 +271,19 @@ const fn namespace_name(ns: Namespace) -> &'static str {
     }
 }
 
-struct NameInfo {
-    parent: u64,
-    namespace: Namespace,
-    name: String,
-    flags: u32,
-}
-
-#[allow(clippy::struct_excessive_bools)]
-struct StreamInfo {
-    name: String,
-    resident: bool,
-    size: Result<u64, Error>,
-    allocated: Option<u64>,
-    compressed: bool,
-    sparse: bool,
-    encrypted: bool,
-}
-
-/// The `$FILE_NAME`, `$DATA` and `$STANDARD_INFORMATION` of the base record, and whether it has a
-/// `$REPARSE_POINT`. Attributes that live only in an extension record are not seen here.
-struct Facts {
-    names: Vec<NameInfo>,
-    streams: Vec<StreamInfo>,
-    times: Option<StandardInformation>,
-    reparse_attribute: bool,
-}
-
-fn gather<S: ByteSource>(
+/// The real size of a `$DATA` stream, through the library's list-aware reader.
+fn stream_size<S: ByteSource>(
     volume: &Volume<S>,
     index: u64,
-    record: &FileRecord,
-) -> Result<Facts, Error> {
-    let mut facts = Facts {
-        names: Vec::new(),
-        streams: Vec::new(),
-        times: None,
-        reparse_attribute: false,
-    };
-    for item in attr::walk(record.attributes_region()) {
-        let attribute = item?;
-        match (attribute.attr_type(), attribute.form()) {
-            (AttrType::FileName, Form::Resident { value, .. }) => {
-                let name = FileName::parse(value)?;
-                facts.names.push(NameInfo {
-                    parent: name.parent_index(),
-                    namespace: name.namespace,
-                    name: name.name.to_string_lossy(),
-                    flags: name.flags,
-                });
-            }
-            (AttrType::StandardInformation, Form::Resident { value, .. })
-                if facts.times.is_none() =>
-            {
-                facts.times = Some(StandardInformation::parse(value)?);
-            }
-            (AttrType::ReparsePoint, _) => facts.reparse_attribute = true,
-            (AttrType::Data, form) => {
-                let name = attribute.name().to_string_lossy();
-                let size = volume
-                    .stream_of(index, AttrType::Data, &name)
-                    .and_then(|s| s.map(|s| s.size()).ok_or(Error::Corrupt("stream vanished")));
-                let (resident, allocated) = match form {
-                    Form::Resident { .. } => (true, None),
-                    Form::NonResident { allocated, .. } => (false, Some(allocated)),
-                };
-                facts.streams.push(StreamInfo {
-                    name,
-                    resident,
-                    size,
-                    allocated,
-                    compressed: attribute.flags().compressed(),
-                    sparse: attribute.flags().sparse(),
-                    encrypted: attribute.flags().encrypted(),
-                });
-            }
-            _ => {}
-        }
+    stream: &StreamInfo,
+) -> Result<u64, Error> {
+    if !stream.exact_name {
+        return Err(Error::Unsupported("stream name is not valid UTF-16"));
     }
-    Ok(facts)
+    volume
+        .stream_of(index, AttrType::Data, &stream.name)?
+        .map(|s| s.size())
+        .ok_or(Error::Corrupt("stream vanished"))
 }
 
 /// `raw` and its ISO form (or why there is none) for the human output.
@@ -371,7 +306,12 @@ pub fn stat<S: ByteSource>(volume: &Volume<S>, path_text: &str, json: bool) -> R
     let upcase = load_upcase(volume);
     let resolved = resolve_or_fail(volume, &upcase, path_text)?;
     let (index, record) = (resolved.index, &resolved.record);
-    let facts = gather(volume, index, record)?;
+    let facts = facts::gather(volume, index, record, Want::All)?;
+    let sizes: Vec<Result<u64, Error>> = facts
+        .streams
+        .iter()
+        .map(|s| stream_size(volume, index, s))
+        .collect();
     // The flags of the first name that is not a DOS twin (a record with only a DOS name uses it).
     let name_flags = facts
         .names
@@ -381,7 +321,12 @@ pub fn stat<S: ByteSource>(volume: &Volume<S>, path_text: &str, json: bool) -> R
         .map_or(0, |n| n.flags);
     let reparse = name_flags & FLAG_REPARSE != 0 || facts.reparse_attribute;
     let unnamed = facts.streams.iter().find(|s| s.name.is_empty());
-    let size = unnamed.and_then(|s| s.size.as_ref().ok().copied());
+    let size = facts
+        .streams
+        .iter()
+        .zip(&sizes)
+        .find(|(s, _)| s.name.is_empty())
+        .and_then(|(_, size)| size.as_ref().ok().copied());
     let allocated = unnamed.and_then(|s| s.allocated);
     let any = |f: fn(&StreamInfo) -> bool| facts.streams.iter().any(f);
     let (compressed, sparse, encrypted) = (
@@ -420,11 +365,12 @@ pub fn stat<S: ByteSource>(volume: &Volume<S>, path_text: &str, json: bool) -> R
         let stream_items: Vec<String> = facts
             .streams
             .iter()
-            .map(|s| {
+            .zip(&sizes)
+            .map(|(s, size)| {
                 Obj::new()
                     .str("name", &s.name)
                     .bool("resident", s.resident)
-                    .opt_num("size", s.size.as_ref().ok().copied())
+                    .opt_num("size", size.as_ref().ok().copied())
                     .opt_num("allocated", s.allocated)
                     .bool("compressed", s.compressed)
                     .bool("sparse", s.sparse)
@@ -494,7 +440,7 @@ pub fn stat<S: ByteSource>(volume: &Volume<S>, path_text: &str, json: bool) -> R
         let _ = writeln!(t, "mft changed: {}", time_text(times.mft_changed));
         let _ = writeln!(t, "accessed: {}", time_text(times.accessed));
     } else {
-        t.push_str("times: none ($STANDARD_INFORMATION not found in the base record)\n");
+        t.push_str("times: none ($STANDARD_INFORMATION not found)\n");
     }
     let _ = writeln!(t, "names: {}", names.len());
     for n in &names {
@@ -507,14 +453,13 @@ pub fn stat<S: ByteSource>(volume: &Volume<S>, path_text: &str, json: bool) -> R
         );
     }
     let _ = writeln!(t, "data streams: {}", facts.streams.len());
-    for s in &facts.streams {
+    for (s, size) in facts.streams.iter().zip(&sizes) {
         let label = if s.name.is_empty() {
             "(unnamed)"
         } else {
             &s.name
         };
-        let size = s
-            .size
+        let size = size
             .as_ref()
             .map_or_else(|e| format!("unreadable ({e})"), ToString::to_string);
         let _ = writeln!(

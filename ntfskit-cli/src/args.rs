@@ -41,7 +41,7 @@ impl Command {
             "--json" => self != Self::Cat,
             "--stream" => self == Self::Cat,
             "--max" => matches!(self, Self::Cat | Self::Extract),
-            "--max-total" | "--max-files" | "--force" => self == Self::Extract,
+            "--max-total" | "--max-files" | "--force" | "--streams" => self == Self::Extract,
             _ => false,
         }
     }
@@ -63,6 +63,7 @@ pub struct Parsed {
     pub outdir: PathBuf,
     pub json: bool,
     pub force: bool,
+    pub streams: bool,
     pub stream: String,
     pub max: u64,
     pub max_total: u64,
@@ -87,7 +88,7 @@ fn text(arg: &OsString) -> Result<&str, Failure> {
         .ok_or_else(|| Failure::usage("arguments other than file paths must be UTF-8"))
 }
 
-const FLAGS: [&str; 2] = ["--json", "--force"];
+const FLAGS: [&str; 3] = ["--json", "--force", "--streams"];
 
 #[allow(clippy::too_many_lines)] // one flat match over the options reads better than a table
 pub fn parse(args: &[OsString]) -> Result<Request, Failure> {
@@ -124,6 +125,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, Failure> {
         outdir: PathBuf::new(),
         json: false,
         force: false,
+        streams: false,
         stream: String::new(),
         max: DEFAULT_MAX,
         max_total: DEFAULT_MAX_TOTAL,
@@ -167,6 +169,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, Failure> {
             }
             match name {
                 "--json" => parsed.json = true,
+                "--streams" => parsed.streams = true,
                 _ => parsed.force = true,
             }
             continue;
