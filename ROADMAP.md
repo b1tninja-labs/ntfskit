@@ -80,7 +80,7 @@ its M5 (hive from a real image) is `ntfs.consumer`.
 - D4. Encrypted (EFS) content, reparse points, `$LogFile` replay, `$Secure` and alternate-stream semantics are non-goals
   unless the owner says otherwise; they are refused or reported, never guessed.
 - D5. Registration in `projecthub` and `PORTFOLIO.md` is the coordinator's step, not done here.
-- D6. Publishing: `ntfskit` 0.1.0 and `ntfskit-cli` 0.1.0 were published on 2026-12-05 (no tag pushed). The GitHub environment `release` exists; whether the crates.io Trusted Publisher entries exist is unverified. Before the next release, `release.yml` must cope with the CLI's sibling path dependencies, which a CI checkout lacks (`docs/publishing.md`, "The next release").
+- D6. Publishing: `ntfskit` 0.1.0 and `ntfskit-cli` 0.1.0 were published on 2026-12-05 (no tag pushed). The GitHub environment `release` exists; whether the crates.io Trusted Publisher entries exist is unverified. `release.yml` and `ci.yml` check out `vhdkit` and `diskkit` as siblings for the CLI (`docs/publishing.md`, "The next release"); the workflows are untested on GitHub runners.
 
 ## Command-line tool (`ntfskit-cli/`)
 

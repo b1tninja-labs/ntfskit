@@ -73,18 +73,14 @@ Path dependencies, as published:
 
 ## The next release
 
-**Fix this first.** `release.yml` runs `cargo package --manifest-path ntfskit-cli/Cargo.toml --list` in its `verify`
-job and `cargo publish --manifest-path ntfskit-cli/Cargo.toml` in `publish`. The workflow checks out this repository
-only, and cargo cannot load the CLI's manifest without `../../vhdkit` and `../../diskkit`, even for optional
-dependencies (reproduced locally on 2026-12-13 in a copy without them). As written, `verify` fails and nothing is
-published. Either the workflow checks out the two sibling repositories where the paths expect them, or the CLI's
-manifest stops using paths for them.
-
-Then:
+`release.yml` and the `cli` job of `ci.yml` check out this repository, `vhdkit` and `diskkit` as siblings (the CLI's
+manifest cannot load without `../../vhdkit` and `../../diskkit`, even for optional dependencies). The siblings are taken
+at their default branches: if either moves past the CLI's `0.1.0` requirement, CI and a release fail until the
+requirement is bumped. The workflows have not yet run on GitHub runners.
 
 1. Bump `version` in `Cargo.toml` and in `ntfskit-cli/Cargo.toml`. The workflow publishes both, and publishing an
    already published CLI version fails. If the library's new version is outside `^0.1.0`, also update the CLI's
-   `ntfskit` requirement. Update `CHANGELOG.md` and the lock files.
+   `ntfskit` requirement. Update `CHANGELOG.md` and commit both lock files (`cargo publish` may refuse a dirty tree).
 2. Commit, tag `v<version>` (the workflow compares it with the root `Cargo.toml` only) and push the tag. The owner does
    this, never an agent.
 3. `release.yml` runs the same checks as `ci`, packages the library and lists the CLI's files, waits for the `release`
@@ -92,7 +88,6 @@ Then:
    `cargo publish -p ntfskit`, waits, and publishes the CLI.
 
 A published version cannot be deleted from crates.io, only yanked, so the approval and the package list are the safety.
-Some comments and step names in `release.yml` still describe the state before the first publish.
 
 ## Pinned actions
 
