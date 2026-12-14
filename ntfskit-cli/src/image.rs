@@ -1,5 +1,5 @@
-//! Feature `image`: a GPT partition of a VHDX, through `vhdkit` and `diskkit`. These are sibling
-//! checkouts (`../../vhdkit`, `../../diskkit`); the default build does not need them.
+//! Feature `image`: a GPT partition of a VHDX, through `vhdkit` and `diskkit`. Both are optional
+//! dependencies from crates.io; the default build does not use them.
 //!
 //! The chain follows `ntfskit-realimage/tests/real_volume.rs`: the VHDX is read by position
 //! (`vhdkit`), the GPT header is at LBA 1 and the entry array at `PartitionEntryLBA`, both with
