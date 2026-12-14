@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (not yet published)
 
 - `Volume::stream_of_units` opens a stream by its name as UTF-16 code units, so a stored name with an unpaired surrogate
   can be read. `Volume::stream_of` delegates to it.

@@ -77,6 +77,10 @@ local checkouts.
 
 ## The next release
 
+**0.1.1 is prepared, not published** (2026-12-13): both `Cargo.toml` files and the lock files say 0.1.1 and the CLI
+requires `ntfskit = "0.1.1"`. It carries the CLI security fixes and the two library fixes (`CHANGELOG.md`). Releasing it
+is the owner's act: the `v0.1.1` tag (or a manual `cargo publish` of `ntfskit`, then `ntfskit-cli`).
+
 `release.yml` and the `cli` job of `ci.yml` check out this repository only. The CLI takes `vhdkit` and `diskkit` from
 crates.io, at the versions in `ntfskit-cli/Cargo.lock`; a new release of either is picked up by changing that lock file
 (and the requirement, if it falls outside `^0.1.0`). The workflows have not yet run on GitHub runners.
