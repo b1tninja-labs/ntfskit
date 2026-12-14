@@ -92,6 +92,9 @@ pub fn open(path: &Path, selection: PartSel) -> Result<Partition, Failure> {
         .map_err(|e| vhdx_failure(&e))?;
     let header = diskkit::gpt::Header::parse(&block, 1)
         .map_err(|e| Failure::bad(format!("gpt header: {e}")))?;
+    header
+        .verify_header_crc(&block)
+        .map_err(|e| Failure::bad(format!("gpt header: {e}")))?;
     let range = header
         .entry_array_range(MAX_ENTRY_ARRAY)
         .map_err(|e| Failure::bad(format!("gpt entries: {e}")))?;
@@ -101,6 +104,9 @@ pub fn open(path: &Path, selection: PartSel) -> Result<Partition, Failure> {
         .checked_mul(512)
         .ok_or_else(|| Failure::bad("gpt entries: array offset overflows"))?;
     disk.read_at(at, &mut array).map_err(|e| vhdx_failure(&e))?;
+    header
+        .verify_array_crc(&array, MAX_ENTRY_ARRAY)
+        .map_err(|e| Failure::bad(format!("gpt entries: {e}")))?;
     let mut chosen: Option<(u64, u64)> = None;
     let mut used = 0u32;
     for entry in header

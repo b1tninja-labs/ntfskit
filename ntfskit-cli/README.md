@@ -118,8 +118,8 @@ Honest limits:
   `docs/sources.md`); one real volume (512-byte sectors) has agreed with them. Everything the tests show is that the CLI
   follows the library on derived images, not that Windows agrees.
 - No partition-table parsing without the `image` feature. 4Kn sectors are untested.
-- `--vhdx` / `--partition` were compiled and their failure paths tested, but no derived VHDX exists here, so partition
-  selection on a real disk was not exercised by the tests; the maintainer checks it by hand.
+- `--vhdx` / `--partition` are tested on a small derived VHDX holding a GPT disk, not on a Windows-written one. The GPT
+  header and entry-array CRCs are checked; a damaged primary GPT is refused (the backup GPT is not used).
 - `stat` does not follow an `$ATTRIBUTE_LIST` into extension records for names, times or the list of named streams
   (stream sizes do go through the list-aware reader). `extract` copies only the unnamed data stream, no timestamps,
   no ACLs, no extended attributes. EFS-encrypted and WOF-compressed files are refused, as in the library.
@@ -127,5 +127,5 @@ Honest limits:
 - The overwrite check and the final rename are not one atomic step: a file created by someone else in between is
   replaced on Unix and makes the rename fail on Windows.
 
-What is left: a derived VHDX test image for the `image` feature, `extract` of named streams as a flag, and whatever the
+What is left: the backup GPT fallback for the `image` feature, `extract` of named streams as a flag, and whatever the
 owner asks for. Never planned: write, repair, format or mount commands. Read-only is a design rule.

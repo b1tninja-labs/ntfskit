@@ -53,6 +53,17 @@ const SMALL_LBA: u64 = 6144;
 /// 3 is the same volume with the dirty flag set, in a smaller partition. Slot 1 is unused, so the
 /// Nth used entry is not the Nth slot.
 fn disk(lost: &[usize]) -> TempFile {
+    TempFile::new(&vhdx(&gpt_bytes(), lost))
+}
+
+/// The same disk with one byte inverted after its CRCs were computed.
+fn disk_with_flip(at: usize) -> TempFile {
+    let mut bytes = gpt_bytes();
+    bytes[at] ^= 0xFF;
+    TempFile::new(&vhdx(&bytes, &[]))
+}
+
+fn gpt_bytes() -> Vec<u8> {
     let dirty = build(Opts {
         dirty: true,
         ..Opts::default()
@@ -77,7 +88,7 @@ fn disk(lost: &[usize]) -> TempFile {
             content: dirty,
         },
     ];
-    TempFile::new(&vhdx(&gpt_disk(&parts), lost))
+    gpt_disk(&parts)
 }
 
 /// `info` succeeded and read the volume at `lba` with that dirty flag.
@@ -155,4 +166,17 @@ fn a_bad_block_under_the_volume_is_exit_2() {
     assert_eq!(r.code, 2, "{}", r.stderr);
     assert_eq!(r.stderr.lines().count(), 1, "{}", r.stderr);
     assert_eq!(r.stdout, b"");
+}
+
+/// A primary GPT whose header or entry array does not match its CRC is refused, not read (no backup fallback).
+#[test]
+fn a_gpt_with_a_bad_crc_is_exit_2() {
+    // Flip a byte of the disk GUID (header, LBA 1) and of the first entry's name (entry array, LBA 2) in turn.
+    for at in [512 + 56, 1024 + 56] {
+        let img = disk_with_flip(at);
+        let r = run(&["ls", "--vhdx", img.arg(), "\\"]);
+        assert_eq!(r.code, 2, "{}", r.stderr);
+        assert!(r.stderr.starts_with("ntfskit: gpt "), "{}", r.stderr);
+        assert_eq!(r.stdout, b"");
+    }
 }
