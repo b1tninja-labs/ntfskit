@@ -96,6 +96,6 @@ A separate crate (its own workspace, no third-party dependency, hand-written arg
   checked. `stat` follows `$ATTRIBUTE_LIST`; `extract --streams` writes named streams. Tests (default and `image`
   feature) use derived images and were shown to fail under mutation; a manual read-only run of `info`, `stat` and a capped
   `cat` against the real Windows Server 2025 image on 2026-12-05 worked.
-- **Left:** stream names that are not valid UTF-16 in the CLI (the library now has `Volume::stream_of_units`); exit 2 for stale or
-  not-in-use records `extract` skips; DOS-only names in `stat`'s name list; 4Kn sectors. No write, repair or format command, ever: read-only is a design rule.
+- **Left:** stream names that are not valid UTF-16 in the CLI (the library now has `Volume::stream_of_units`; until then
+  `extract --streams` reports each and exits 2); 4Kn sectors. No write, repair or format command, ever: read-only is a design rule.
 

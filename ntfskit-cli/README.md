@@ -56,8 +56,8 @@ unused.
   The size comes from the entry's own record, not from the possibly stale copy in the index.
 - `stat`: record number, sequence, directory or file, in-use flag, hard link count, the unnamed stream's size and
   allocation, every `$DATA` stream (named ones too) with its size, residency and compressed, sparse and encrypted
-  flags, the `$FILE_NAME` names (non-DOS), the reparse flag, and the four `$STANDARD_INFORMATION` times. Each time is
-  printed as the raw FILETIME and as ISO-8601 UTC with seven fractional digits ([MS-DTYP] 2.3.3: 100 ns ticks since
+  flags, the `$FILE_NAME` names (a DOS name is left out only when a non-DOS name has the same parent), the reparse
+  flag, and the four `$STANDARD_INFORMATION` times. Each time is printed as the raw FILETIME and as ISO-8601 UTC with seven fractional digits ([MS-DTYP] 2.3.3: 100 ns ticks since
   1601-01-01), or `out of range` when the year passes 9999. When the file has an
   `$ATTRIBUTE_LIST`, names, times and named streams are also read from its extension records (at most 64, list at most
   1 MiB); a record that is not in use, does not point back to this file or has a stale sequence number is refused with
@@ -100,11 +100,12 @@ file. When something already answers to a name, `extract` asks the host what it 
 more than case, the name counts as taken and the entry gets `~N`, with `--force` too, for files, directories and streams.
 
 Reparse points are never followed, whether the `$REPARSE_POINT` is in the file's record or only named by its
-`$ATTRIBUTE_LIST`. They, a directory that lists itself or an ancestor, stale references, records not in use and stream
-names that are not UTF-16 are skipped and reported; these alone leave the exit code 0.
+`$ATTRIBUTE_LIST`. They and a directory that lists itself or an ancestor are skipped and reported; these alone leave the
+exit code 0.
 
 A **bad entry** does not stop the run: an unreadable record, a torn or corrupt file or directory, an encrypted or
-unsupported stream, a file over `--max`, a directory nested too deep. It is reported as skipped, the rest is extracted,
+unsupported stream, a file over `--max`, a directory nested too deep, a stale file reference, a record not in use, a
+stream name that is not UTF-16. It is reported as skipped, the rest is extracted,
 and the exit code is 2. If the path named on the command line is itself the bad file, that is the one-line error. The
 report keeps the first 10,000 skips (paths cut to 1,024 bytes) and counts the rest: a last line on stderr, or
 `skipped_omitted` in JSON.
@@ -173,7 +174,8 @@ Honest limits:
   header and entry-array CRCs are checked; a damaged primary GPT is read from the backup (with a warning), and exit 2
   means neither copy passed, or the backup was ruled out by LBA 0. The backup is looked for only in the disk's last
   block, and a good primary GPT is used whatever LBA 0 holds.
-- A stream whose name is not valid UTF-16 cannot be opened (`stat` shows it as unreadable, `extract --streams` skips it).
+- A stream whose name is not valid UTF-16 cannot be opened (`stat` shows it as unreadable, `extract --streams` skips it and
+  exits 2).
   `extract` copies no timestamps, no ACLs, no extended attributes. EFS-encrypted and WOF-compressed files are refused,
   as in the library.
 - 8.3 aliases are recognized where the host reports a file's long name (Windows). A Linux mount of a file system with

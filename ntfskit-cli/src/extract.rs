@@ -13,8 +13,9 @@
 //! A bad entry (unreadable, torn, encrypted, unsupported, over the per-file cap, nested too
 //! deep) is recorded as a skip and the walk goes on; the run then ends with exit code 2. The
 //! caps on the whole run (bytes, files, entries visited), a failure of the output side and an
-//! I/O error of the image stop at once. Policy skips (reparse points, directory loops, stale
-//! references, records not in use, stream names that are not UTF-16) do not change the exit code.
+//! I/O error of the image stop at once. A stale file reference, a record not in use and a stream
+//! name that is not UTF-16 are bad entries too: something listed was not copied. Policy skips
+//! (reparse points, directory loops) do not change the exit code.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -445,7 +446,7 @@ impl<S: ByteSource> Run<'_, S> {
         for stream in facts.streams.iter().filter(|s| !s.name.is_empty()) {
             let shown = format!("{}:{}", owner.shown, stream.name);
             if !stream.exact_name {
-                self.report.skip(&shown, "stream name is not valid UTF-16");
+                self.report.error(&shown, "stream name is not valid UTF-16");
                 continue;
             }
             let wanted = format!("{}~{}", owner.base, stream.name);
@@ -530,11 +531,11 @@ impl<S: ByteSource> Run<'_, S> {
             }
         };
         if child.reference.check_against(&record).is_err() {
-            self.report.skip(&child_shown, "stale file reference");
+            self.report.error(&child_shown, "stale file reference");
             return Ok(());
         }
         if !record.in_use() {
-            self.report.skip(&child_shown, "record not in use");
+            self.report.error(&child_shown, "record not in use");
             return Ok(());
         }
         match facts::has_reparse(self.volume, index, &record) {

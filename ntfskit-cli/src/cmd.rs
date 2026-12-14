@@ -363,10 +363,17 @@ pub fn stat<S: ByteSource>(volume: &Volume<S>, path_text: &str, json: bool) -> R
         any(|s| s.encrypted),
     );
     let kind = if record.is_directory() { "dir" } else { "file" };
-    let names: Vec<&NameInfo> = facts
+    // As in a listing, a DOS name is a twin only of a non-DOS name in the same directory.
+    let long: HashSet<u64> = facts
         .names
         .iter()
         .filter(|n| n.namespace != Namespace::Dos)
+        .map(|n| n.parent)
+        .collect();
+    let names: Vec<&NameInfo> = facts
+        .names
+        .iter()
+        .filter(|n| n.namespace != Namespace::Dos || !long.contains(&n.parent))
         .collect();
     if json {
         let times = facts.times.as_ref().map_or_else(

@@ -153,7 +153,13 @@ fn extract_streams_writes_sanitized_files_inside_the_output_directory() {
         "--streams",
         "--json",
     ]);
-    assert_eq!(r.code, 0, "{}", r.stderr);
+    // The stream whose name is not UTF-16 could not be copied.
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr.contains("1 entries could not be extracted"),
+        "{}",
+        r.stderr
+    );
     let mut expected = vec![
         "o/",
         "o/s/",
@@ -228,7 +234,7 @@ fn extract_streams_of_the_root_and_of_a_single_directory() {
     let img = ads();
     let out = TempDir::new();
     let r = run(&["extract", img.arg(), "\\", &out.join("r"), "--streams"]);
-    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.code, 2, "{}", r.stderr);
     assert_eq!(read(&out, "r/~rs"), b"root stream");
     let r = run(&["extract", img.arg(), "\\s\\d", &out.join("d"), "--streams"]);
     assert_eq!(r.code, 0, "{}", r.stderr);
@@ -265,13 +271,18 @@ fn extract_streams_are_under_the_caps() {
     let r = args("b", "--max-files", "13");
     assert_eq!(r.code, 2);
     assert!(r.stderr.contains("--max-files"), "{}", r.stderr);
+    // Within a cap, the only failure is the stream whose name is not UTF-16.
+    let within = "ntfskit: 1 entries could not be extracted";
     let r = args("c", "--max-files", "14");
-    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains(within), "{}", r.stderr);
     // Stream bytes count in the total: 8 unnamed, 14 on the directory, 138 on `f`.
     let r = args("d", "--max-total", "159");
     assert_eq!(r.code, 2);
     assert!(r.stderr.contains("--max-total"), "{}", r.stderr);
-    assert_eq!(args("e", "--max-total", "160").code, 0);
+    let r = args("e", "--max-total", "160");
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains(within), "{}", r.stderr);
 }
 
 #[test]

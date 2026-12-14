@@ -12,6 +12,9 @@
   names are escaped in output and replaced in file names; name de-duplication is no longer quadratic; the skip list is
   bounded; one bad file no longer aborts `extract` (it exits 2 at the end); the backup GPT is used only behind a
   protective MBR.
+- `ntfskit-cli`: `extract` now exits 2 when it skips a stale file reference, a record not in use or a stream name that is
+  not UTF-16 (reparse points and directory loops still exit 0). `stat` lists a DOS name unless a non-DOS name has the
+  same parent.
 
 ## 0.1.0 (2026-12-05)
 

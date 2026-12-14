@@ -264,3 +264,72 @@ fn the_skipped_list_is_bounded() {
             .contains("ntfskit: 2800 more skipped entries not listed\n")
     );
 }
+
+fn gaps() -> TempFile {
+    TempFile::new(&build(Opts {
+        gaps: true,
+        ..Opts::default()
+    }))
+}
+
+/// The other entries are extracted and the run exits 2.
+fn assert_one_entry_missing(dir: &str, name: &str, reason: &str) {
+    let img = gaps();
+    let out = TempDir::new();
+    let r = run(&["extract", img.arg(), &format!("\\{dir}"), &out.join("o")]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr
+            .contains(&format!("skipped \\{dir}\\{name}: {reason}\n")),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr.contains("1 entries could not be extracted"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(
+        out.listing(),
+        [
+            "o/".to_owned(),
+            format!("o/{dir}/"),
+            format!("o/{dir}/ok.txt")
+        ]
+    );
+}
+
+#[test]
+fn a_stale_file_reference_fails_the_run() {
+    assert_one_entry_missing("stale", "old.txt", "stale file reference");
+}
+
+#[test]
+fn a_record_not_in_use_fails_the_run() {
+    assert_one_entry_missing("free", "freed.txt", "record not in use");
+}
+
+#[test]
+fn stat_lists_a_dos_name_that_has_no_twin_under_its_parent() {
+    let img = gaps();
+    for (path, json, text) in [
+        (
+            "\\LONE~1.TXT",
+            r#""names":[{"parent":5,"namespace":"dos","name":"LONE~1.TXT"}],"#,
+            "names: 1\n  parent 5 dos LONE~1.TXT\n",
+        ),
+        // The twin in `docs` is left out; the DOS name in the root has none there.
+        (
+            "\\DOSONL~1.TXT",
+            r#""names":[{"parent":5,"namespace":"dos","name":"DOSONL~1.TXT"},{"parent":8,"namespace":"win32","name":"other.txt"}],"#,
+            "names: 2\n  parent 5 dos DOSONL~1.TXT\n  parent 8 win32 other.txt\n",
+        ),
+    ] {
+        let r = run(&["stat", img.arg(), path, "--json"]);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        assert!(r.out().contains(json), "{}", r.out());
+        let r = run(&["stat", img.arg(), path]);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        assert!(r.out().contains(text), "{}", r.out());
+    }
+}

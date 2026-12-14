@@ -29,7 +29,8 @@
 //! - with [`Opts::lists`], [`Opts::many_links`] and [`Opts::ads`]: files with `$ATTRIBUTE_LIST`s
 //!   and named streams, see [`list_fixtures`], [`many_fixture`] and [`ads_fixtures`];
 //! - with [`Opts::review`] and [`Opts::fan`]: hostile directories, see [`review_fixtures`] and
-//!   [`fan_fixture`].
+//!   [`fan_fixture`];
+//! - with [`Opts::gaps`]: entries `extract` cannot copy and DOS-only names, see [`gap_fixtures`].
 #![allow(dead_code)]
 
 #[cfg(feature = "image")]
@@ -91,6 +92,8 @@ pub struct Opts {
     pub review: bool,
     /// Add directory `fan`, whose tree has 12,800 reparse points below 1,831 directories.
     pub fan: bool,
+    /// Add directories `stale` and `free` and the files `DOSONL~1.TXT` and `LONE~1.TXT`.
+    pub gaps: bool,
 }
 
 /// The raw timestamps of `\hello.txt`'s `$STANDARD_INFORMATION`: created at the Unix epoch,
@@ -479,6 +482,9 @@ pub fn build(opts: Opts) -> Vec<u8> {
     if opts.fan {
         root_entries.push(entry(root, "fan", 90, 1));
         fan_fixture(&mut recs);
+    }
+    if opts.gaps {
+        gap_fixtures(&mut root_entries, &mut recs);
     }
     if opts.ads {
         root_entries.push(entry(root, "s", 11, 1));
@@ -910,6 +916,45 @@ fn fan_fixture(recs: &mut Vec<(u64, Vec<u8>)>) {
         recs.push((dir, dir_record(&entries)));
     }
     recs.push((95, file(&[resident(0x80, "", b"")])));
+}
+
+/// - `stale` (80): `old.txt`, whose record (81) has sequence 2 while the entry says 1, and `ok.txt`;
+/// - `free` (82): `freed.txt`, whose record (83) is not in use, and `ok.txt`;
+/// - `DOSONL~1.TXT` (84): a DOS name in the root, and a Win32 name with its DOS twin in `docs`;
+/// - `LONE~1.TXT` (85): a DOS name and no other.
+fn gap_fixtures(root_entries: &mut Vec<Vec<u8>>, recs: &mut Vec<(u64, Vec<u8>)>) {
+    let text = |body: &str| file(&[resident(0x80, "", body.as_bytes())]);
+    for (dir, name, child, target) in [
+        (80u64, "stale", "old.txt", 81u64),
+        (82, "free", "freed.txt", 83),
+    ] {
+        root_entries.push(entry(5, name, dir, 1));
+        recs.push((
+            dir,
+            dir_record(&[entry(dir, child, target, 1), entry(dir, "ok.txt", 9, 1)]),
+        ));
+    }
+    let mut reused = text("another file now");
+    put16(&mut reused, 16, 2);
+    recs.push((81, reused));
+    let mut freed = text("deleted");
+    put16(&mut freed, 22, 0);
+    recs.push((83, freed));
+    root_entries.push(entry(5, "DOSONL~1.TXT", 84, 2));
+    recs.push((
+        84,
+        file(&[
+            link(5, "DOSONL~1.TXT", 2, 1),
+            link(8, "other.txt", 1, 2),
+            link(8, "OTHER~1.TXT", 2, 3),
+            resident(0x80, "", b"dos"),
+        ]),
+    ));
+    root_entries.push(entry(5, "LONE~1.TXT", 85, 2));
+    recs.push((
+        85,
+        file(&[link(5, "LONE~1.TXT", 2, 1), resident(0x80, "", b"lone")]),
+    ));
 }
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
