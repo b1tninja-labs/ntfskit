@@ -4,7 +4,7 @@
 
 mod support;
 
-use support::disk::{Part, gpt_disk, vhdx};
+use support::disk::{Part, add_backup_gpt, gpt_disk, set_backup_alternate_lba, vhdx};
 use support::{HELLO, Opts, Run, TempFile, big, build, run};
 
 #[test]
@@ -168,7 +168,8 @@ fn a_bad_block_under_the_volume_is_exit_2() {
     assert_eq!(r.stdout, b"");
 }
 
-/// A primary GPT whose header or entry array does not match its CRC is refused, not read (no backup fallback).
+/// A primary GPT whose header or entry array does not match its CRC is refused when there is no
+/// backup GPT.
 #[test]
 fn a_gpt_with_a_bad_crc_is_exit_2() {
     // Flip a byte of the disk GUID (header, LBA 1) and of the first entry's name (entry array, LBA 2) in turn.
@@ -179,4 +180,128 @@ fn a_gpt_with_a_bad_crc_is_exit_2() {
         assert!(r.stderr.starts_with("ntfskit: gpt "), "{}", r.stderr);
         assert_eq!(r.stdout, b"");
     }
+}
+
+/// The last block of the 4 MiB disk, and where the backup entry array usually sits: the 32 blocks
+/// before it.
+const LAST_LBA: u64 = 8191;
+const BACKUP_ARRAY_LBA: u64 = LAST_LBA - 32;
+
+/// The disk with a backup GPT, then the bytes at `flips` inverted.
+fn backup_disk(array_lba: u64, flips: &[usize]) -> TempFile {
+    let mut bytes = gpt_bytes();
+    add_backup_gpt(&mut bytes, array_lba);
+    for &at in flips {
+        bytes[at] ^= 0xFF;
+    }
+    TempFile::new(&vhdx(&bytes, &[]))
+}
+
+/// A byte of the disk GUID in the header at `lba`.
+fn header_byte(lba: u64) -> usize {
+    usize::try_from(lba * 512).unwrap() + 56
+}
+
+/// A byte of the first entry's name in the array at `lba`.
+fn array_byte(lba: u64) -> usize {
+    usize::try_from(lba * 512).unwrap() + 56
+}
+
+/// `info` read partition 2 and stderr is the one warning, naming what was wrong with the primary.
+fn assert_from_backup(r: &Run, fault: &str) {
+    assert_volume(r, LARGE_LBA, "no");
+    assert_eq!(
+        r.stderr,
+        format!("ntfskit: warning: primary GPT {fault}; using the backup GPT\n")
+    );
+}
+
+#[test]
+fn a_damaged_primary_gpt_falls_back_to_the_backup() {
+    for (at, fault) in [
+        (header_byte(1), "header: GPT header CRC does not match"),
+        (array_byte(2), "entries: GPT entry array CRC does not match"),
+        // The signature: the header does not parse at all.
+        (512, "header: GPT header signature is not \"EFI PART\""),
+    ] {
+        let img = backup_disk(BACKUP_ARRAY_LBA, &[at]);
+        assert_from_backup(&run(&["info", "--vhdx", img.arg()]), fault);
+    }
+}
+
+/// The backup array is where the backup header says, not at a fixed distance from the end.
+#[test]
+fn the_backup_entry_array_is_read_from_its_own_lba() {
+    let img = backup_disk(8100, &[header_byte(1)]);
+    let r = run(&["info", "--vhdx", img.arg()]);
+    assert_from_backup(&r, "header: GPT header CRC does not match");
+}
+
+#[test]
+fn a_primary_block_that_cannot_be_read_falls_back_to_the_backup() {
+    let mut bytes = gpt_bytes();
+    add_backup_gpt(&mut bytes, BACKUP_ARRAY_LBA);
+    // VHDX block 0 holds the primary GPT; partition 2 is in block 1.
+    let img = TempFile::new(&vhdx(&bytes, &[0]));
+    let r = run(&["info", "--vhdx", img.arg()]);
+    assert_volume(&r, LARGE_LBA, "no");
+    assert!(
+        r.stderr
+            .starts_with("ntfskit: warning: primary GPT header: vhdx: "),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(r.stderr.lines().count(), 1, "{}", r.stderr);
+}
+
+#[test]
+fn a_good_primary_gpt_is_used_without_a_warning() {
+    for flips in [&[][..], &[header_byte(LAST_LBA)]] {
+        let img = backup_disk(BACKUP_ARRAY_LBA, flips);
+        let r = run(&["info", "--vhdx", img.arg()]);
+        assert_volume(&r, LARGE_LBA, "no");
+        assert_eq!(r.stderr, "", "{flips:?}");
+    }
+}
+
+#[test]
+fn both_gpt_copies_damaged_is_one_line_and_exit_2() {
+    for (at, fault) in [
+        (
+            header_byte(LAST_LBA),
+            "header: GPT header CRC does not match",
+        ),
+        (
+            array_byte(BACKUP_ARRAY_LBA),
+            "entries: GPT entry array CRC does not match",
+        ),
+    ] {
+        let img = backup_disk(BACKUP_ARRAY_LBA, &[header_byte(1), at]);
+        let r = run(&["ls", "--vhdx", img.arg(), "\\"]);
+        assert_eq!(r.code, 2, "{}", r.stderr);
+        assert_eq!(
+            r.stderr,
+            format!("ntfskit: gpt primary header: GPT header CRC does not match; backup {fault}\n")
+        );
+        assert_eq!(r.stdout, b"");
+    }
+}
+
+/// CRCs alone do not make a backup: its `AlternateLBA` must name the primary header.
+#[test]
+fn a_backup_that_does_not_point_at_the_primary_is_refused() {
+    let mut bytes = gpt_bytes();
+    add_backup_gpt(&mut bytes, BACKUP_ARRAY_LBA);
+    set_backup_alternate_lba(&mut bytes, 2);
+    bytes[header_byte(1)] ^= 0xFF;
+    let img = TempFile::new(&vhdx(&bytes, &[]));
+    let r = run(&["ls", "--vhdx", img.arg(), "\\"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr
+            .contains("backup header: AlternateLBA is 2 but the other header is at LBA 1"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(r.stderr.lines().count(), 1, "{}", r.stderr);
 }

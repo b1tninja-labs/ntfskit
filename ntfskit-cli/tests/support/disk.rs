@@ -96,6 +96,37 @@ pub fn gpt_disk(parts: &[Part]) -> Vec<u8> {
     d
 }
 
+/// Add a backup GPT to a disk from [`gpt_disk`]: the header in the last block with `MyLBA` and
+/// `AlternateLBA` swapped, and a copy of the entry array at `array_lba`, with `LastUsableLBA` the
+/// block before it (`diskkit/docs/sources.md`, "GPT" and "Real-image check").
+pub fn add_backup_gpt(d: &mut [u8], array_lba: u64) {
+    let last = (DISK / SECTOR) as u64 - 1;
+    let at = usize::try_from(array_lba).unwrap() * SECTOR;
+    let len = 128 * 128;
+    assert!(at + len <= DISK - SECTOR);
+    d.copy_within(2 * SECTOR..2 * SECTOR + len, at);
+    d.copy_within(SECTOR..2 * SECTOR, DISK - SECTOR);
+    let h = &mut d[DISK - SECTOR..];
+    put64(h, 24, last);
+    put64(h, 32, 1);
+    put64(h, 48, array_lba - 1);
+    put64(h, 72, array_lba);
+    seal_gpt_header(h);
+}
+
+/// Set `AlternateLBA` of the backup header and recompute its CRC.
+pub fn set_backup_alternate_lba(d: &mut [u8], lba: u64) {
+    let h = &mut d[DISK - SECTOR..];
+    put64(h, 32, lba);
+    seal_gpt_header(h);
+}
+
+fn seal_gpt_header(h: &mut [u8]) {
+    put32(h, 16, 0);
+    let crc = diskkit::crc::crc32(&h[..92]);
+    put32(h, 16, crc);
+}
+
 /// Wrap `disk` in a VHDX. Every block with a non-zero byte is present; the blocks are stored in
 /// the file in reverse order, so a read that skips the block table gets the wrong bytes.
 /// A block listed in `lost` is marked present at a file offset past the end of the file.
