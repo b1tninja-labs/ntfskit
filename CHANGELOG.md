@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-05)
 
-Initial MVP candidate. Not published (`publish = false`).
+Initial MVP release, published to crates.io.
 
 - Read-only, sans-I/O, `no_std` + `alloc` NTFS volume reader: boot sector, MFT records and update sequence fix-ups,
   attributes (resident and non-resident, `$STANDARD_INFORMATION`, `$FILE_NAME`, `$ATTRIBUTE_LIST`), data runs, sparse
@@ -17,3 +17,5 @@ Initial MVP candidate. Not published (`publish = false`).
 - Not covered: 4Kn sectors, small index records on large clusters, encrypted files (EFS), WOF, reparse-point
   following, `$LogFile` replay, writing of any kind.
 - The API is not stable.
+- `ntfskit-cli` 0.1.0, a separate crate published the same day: binary `ntfskit` with `info`, `ls`, `stat`, `cat` and
+  `extract` on one NTFS volume image, `--json`, and a non-default `image` feature (`--vhdx`, `--partition`).

@@ -1,6 +1,6 @@
 # ntfskit-cli
 
-A command-line front end of [`ntfskit`](..) that reads **one NTFS volume** from an image file, read-only:
+A command-line front end of [`ntfskit`](https://crates.io/crates/ntfskit) that reads **one NTFS volume** from an image file, read-only:
 
     ntfskit info    <image> [--offset BYTES] [--length BYTES] [--json]
     ntfskit ls      <image> <path> [--offset BYTES] [--json]
@@ -11,10 +11,19 @@ A command-line front end of [`ntfskit`](..) that reads **one NTFS volume** from 
     ntfskit --help | -h
     ntfskit --version
 
+Install it from [crates.io](https://crates.io/crates/ntfskit-cli) (the installed binary is `ntfskit`):
+
+    cargo install ntfskit-cli
+    cargo install ntfskit-cli --features image    # adds --vhdx and --partition
+
 It is a separate crate with its own `[workspace]`, so the root `ntfskit` crate stays I/O-free and its gates never build
-it. Package `ntfskit-cli`, binary `ntfskit`, `publish = false`, `unsafe_code = "forbid"`. Its only dependency is
-`ntfskit` (path `..`); argument parsing, JSON output and the FILETIME conversion are written by hand. Build and test it
-from this directory:
+it. Package `ntfskit-cli`, binary `ntfskit`, `unsafe_code = "forbid"`. Its only dependency in a default build is
+`ntfskit`; argument parsing, JSON output and the FILETIME conversion are written by hand. Like the library, its
+command line and output are not promised stable.
+
+In the repository the dependencies are path dependencies (`..`, and the two below), so building from a clone needs the
+`vhdkit` and `diskkit` repositories checked out beside it, even without the `image` feature. Installing from crates.io
+does not. Build and test it from this directory:
 
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
@@ -86,13 +95,14 @@ An existing file is never overwritten without `--force`. The volume is only ever
     ntfskit ls --vhdx disk.vhdx --partition 3 "\Windows"
     ntfskit info --vhdx disk.vhdx                       # --partition largest is the default
 
-Reads the volume from a GPT partition of a VHDX through `vhdkit` and `diskkit` (optional path dependencies
-`../../vhdkit` and `../../diskkit`, so those two repositories must be checked out beside this one). The chain follows
+Reads the volume from a GPT partition of a VHDX through [`vhdkit`](https://crates.io/crates/vhdkit) and
+[`diskkit`](https://crates.io/crates/diskkit) (optional dependencies; path dependencies `../../vhdkit` and
+`../../diskkit` in the repository). The chain follows
 `ntfskit-realimage/tests/real_volume.rs`: GPT header at LBA 1 with 512-byte logical blocks (4Kn disks are not handled),
 `--partition N` is the Nth *used* GPT entry counted from 1, `--partition largest` the largest. `--offset` and `--length`
-do not combine with `--vhdx`. Cargo lists the two optional dependencies in `Cargo.lock` even when the feature is off;
-whether a default build still resolves without the sibling checkouts has not been checked. Without the feature,
-`--vhdx` and `--partition` are usage errors, and the default build links only `ntfskit`.
+do not combine with `--vhdx`. Cargo lists the two optional dependencies in `Cargo.lock` even when the feature is off,
+and in a clone it cannot load the manifest without the sibling checkouts. Without the feature, `--vhdx` and
+`--partition` are usage errors, and the default build links only `ntfskit`.
 
 ## Status
 
@@ -116,7 +126,6 @@ Honest limits:
 - An I/O failure in the middle of a read (exit 3 from the volume source) is mapped in code but not exercised by a test.
 - The overwrite check and the final rename are not one atomic step: a file created by someone else in between is
   replaced on Unix and makes the rename fail on Windows.
-- Not published (`publish = false`).
 
 What is left: a derived VHDX test image for the `image` feature, `extract` of named streams as a flag, and whatever the
 owner asks for. Never planned: write, repair, format or mount commands. Read-only is a design rule.

@@ -80,23 +80,23 @@ its M5 (hive from a real image) is `ntfs.consumer`.
 - D4. Encrypted (EFS) content, reparse points, `$LogFile` replay, `$Secure` and alternate-stream semantics are non-goals
   unless the owner says otherwise; they are refused or reported, never guessed.
 - D5. Registration in `projecthub` and `PORTFOLIO.md` is the coordinator's step, not done here.
-- D6. Publishing: preparation is in `docs/publishing.md` and `.github/workflows/release.yml` (nothing run, `publish = false` kept, no tag pushed). The first-publish API token, the crates.io Trusted Publisher entry and the GitHub environment `release` are the owner's steps.
+- D6. Publishing: `ntfskit` 0.1.0 and `ntfskit-cli` 0.1.0 were published on 2026-12-05 (no tag pushed). The GitHub environment `release` exists; whether the crates.io Trusted Publisher entries exist is unverified. Before the next release, `release.yml` must cope with the CLI's sibling path dependencies, which a CI checkout lacks (`docs/publishing.md`, "The next release").
 
 ## Command-line tool (`ntfskit-cli/`)
 
-A separate crate (its own workspace, no third-party dependency, hand-written argument parsing and JSON, `publish = false`)
-so the library keeps no I/O. Not part of the root gates. **Plan and status** (details in `ntfskit-cli/README.md`):
+A separate crate (its own workspace, no third-party dependency, hand-written argument parsing and JSON; published as
+`ntfskit-cli` 0.1.0) so the library keeps no I/O. Not part of the root gates. **Plan and status** (details in `ntfskit-cli/README.md`):
 
 - **Exists:** `info`, `ls`, `stat`, `cat`, `extract` on a raw NTFS volume image (`--offset`), `--json` on all but `cat`,
   caps that only an explicit flag raises (64 MiB per file, 1 GiB and 100,000 files per `extract`), sanitized extraction
   names kept inside the output directory, reparse points skipped and reported, no overwrite without `--force`, FILETIME to
   ISO-8601 with checked arithmetic ([MS-DTYP] 2.3.3). Optional non-default feature `image`: `--vhdx FILE` and
-  `--partition N|largest` through `vhdkit` and `diskkit` by path dependency (sibling checkouts). 51 tests (53 with the
+  `--partition N|largest` through `vhdkit` and `diskkit` (published; path dependencies in the repository). 51 tests (53 with the
   feature), each shown to fail under mutation; a manual read-only run of `info`, `stat` and a capped `cat` against the real
   Windows Server 2025 image on 2026-12-05 worked.
 - **Left:** a test image for the `image` feature's partition selection (only its failure paths are tested); `stat` reads
   names and times from the base record only; extraction of named streams; hard-link names beyond the first; 4Kn sectors;
-  `--help` examples; an optional default build that resolves without the sibling checkouts (the optional path
-  dependencies must exist for cargo to resolve the manifest). No write, repair or format command, ever: read-only is a
+  `--help` examples; a default build from a clone that resolves without the sibling checkouts (the optional path
+  dependencies must exist for cargo to load the manifest; this also blocks the CLI steps of `release.yml`). No write, repair or format command, ever: read-only is a
   design rule.
 

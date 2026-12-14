@@ -43,11 +43,22 @@ compression units around it is, again, secondary.
 
 The API is not stable.
 
+## Install
+
+The library, from [crates.io](https://crates.io/crates/ntfskit) (no dependencies):
+
+    cargo add ntfskit
+
+The command-line tool, [`ntfskit-cli`](https://crates.io/crates/ntfskit-cli) (the binary is called `ntfskit`):
+
+    cargo install ntfskit-cli
+    cargo install ntfskit-cli --features image    # adds --vhdx and --partition, through `vhdkit` and `diskkit`
+
 ## Usage
 
 The example below is `examples/read_file.rs`: it is compiled with the crate's examples and run against a derived image by
 `tests/readme.rs`, which also checks that this README shows it verbatim. For a command-line tool (`info`, `ls`, `stat`, `cat`, `extract`, `--json`) see `ntfskit-cli/`
-(a separate crate, so this one keeps no I/O; plan and status in `ROADMAP.md`).
+(published as a separate crate, so this one keeps no I/O; plan and status in `ROADMAP.md`).
 
 ```rust
 //! Read one file out of a raw NTFS volume image.

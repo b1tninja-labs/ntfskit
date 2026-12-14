@@ -1,8 +1,7 @@
 # Publishing to crates.io
 
-Nothing here has been run. The crate is not published, `publish = false` is still set in `Cargo.toml`, and the name and
-the decision to publish are the owner's. This page prepares the setup so that a release is a tag push. Adapted from the
-rdpkit page of the same name.
+`ntfskit` 0.1.0 and `ntfskit-cli` 0.1.0 were published on 2026-12-05 (checked against the crates.io API on 2026-12-13).
+This page records that first publish and describes the next release. Adapted from the rdpkit page of the same name.
 
 Source for the Trusted Publishing facts below: the crates.io page <https://crates.io/docs/trusted-publishing> as
 summarised in rdpkit's `docs/publishing.md` (read 2026-12-05 there; RFC 3691 is the design). Re-read it before relying on
@@ -18,94 +17,86 @@ repository owner, the repository name, the workflow file name and, optionally, a
 
 | Crate | Path | Publish |
 |---|---|---|
-| `ntfskit` | repository root | **Yes**, the only crate `release.yml` publishes. No dependencies at all, so there is nothing to convert. |
+| `ntfskit` | repository root | **Yes**, published. No dependencies at all. |
+| `ntfskit-cli` | `ntfskit-cli/` | **Yes**, published. Depends on `ntfskit`, and optionally (`image`) on `vhdkit` and `diskkit`. |
 | `ntfskit-allocprobe` | `ntfskit-allocprobe/` | **Never.** It contains the one `unsafe` (a counting global allocator) and stays `publish = false` permanently. |
 | `ntfskit-realimage` | `ntfskit-realimage/` | **Never.** An env-gated test harness with sibling path dependencies (`../../vhdkit`, `../../diskkit`). |
-| `ntfskit-cli` | `ntfskit-cli/` (when merged) | **Later, owner's decision.** See "The CLI". |
 
 Each of the three extra crates is its own workspace root (an empty `[workspace]` table), so the root crate's gates never
 build them and `cargo publish -p ntfskit` cannot pick them up. The root `Cargo.toml` uses an `include` allow-list, so
 none of their files (nor `.claude/` nor `.github/`) ship inside the `ntfskit` package.
 
-## Prerequisites (from the crates.io page)
+## The first publish (done 2026-12-05)
 
-- The crate must **already be published**. The first publish needs an API token, made by the owner, used once from a
-  terminal with `cargo login`, never stored in a repository or given to an agent. Trusted Publishing is for every later
-  release.
-- You must be an owner of the crate on crates.io, and the repository must be on GitHub (it is:
-  `b1tninja-labs/ntfskit`).
+- `publish = false` was removed from the library, then from the CLI, on the owner's instruction.
+- crates.io shows `vhdkit` 0.1.0, `ntfskit` 0.1.0 and `diskkit` 0.1.0 published that day, and `ntfskit-cli` 0.1.0 after
+  them. So the CLI kept its `image` feature.
+- Neither `ntfskit` nor `ntfskit-cli` carries Trusted Publishing data for 0.1.0, as expected of a first publish, which
+  needs an API token. No `v0.1.0` tag was pushed. **Do not push one now**: `release.yml` would try to publish a version
+  that already exists.
+- The published 0.1.0 packages carry the README and documents as they were then, which still say "not published". A
+  published version cannot be changed; the next release replaces them.
 
-## One-time setup, in order (the owner does these)
-
-1. Check the name is still free: a public lookup, `https://crates.io/api/v1/crates/ntfskit` answers 404 when free
-   (`diskkit/PLAN.md` recorded it free on 2026-12-04; names are first come).
-2. Make `Cargo.toml` publishable. Already set: `description`, `license` (Apache-2.0), `repository`, `readme`, `keywords`
-   (five), `categories`, `version`, `rust-version` (1.85), `include`. **Remove `publish = false` only when the owner says
-   to publish.** Path dependencies: the root crate has none (its dev-dependencies are none either); the extra crates
-   are not published.
-3. Re-run the package check (below) and read the list.
-4. The owner publishes 0.1.0 once with an API token (`cargo login`, then `cargo publish -p ntfskit`).
-5. On crates.io: the crate's Settings, Trusted Publishing, Add, GitHub: repository owner `b1tninja-labs`, repository
-   `ntfskit`, workflow filename `release.yml`, environment `release`.
-6. On GitHub: Settings, Environments, New environment `release`, with required reviewers and a deployment branch or tag
-   rule. This is the human gate before any release.
-7. Revoke the first API token on crates.io once Trusted Publishing works.
-
-## Path dependencies (done 2026-12-05)
+Path dependencies, as published:
 
 - `ntfskit` (root): no dependencies at all.
 - `ntfskit-cli`: `ntfskit = { path = "..", version = "0.1.0" }`, and the optional `image` feature's
   `vhdkit = { path = "../../vhdkit", version = "0.1.0", optional = true }` and `diskkit = { path = "../../diskkit",
   version = "0.1.0", optional = true }`. Cargo drops `path` on publish and uses `version`.
-- `ntfskit-allocprobe` and `ntfskit-realimage` are never published; their path dependencies stay.
 
-Publish order: `ntfskit`, then (after the index shows it) `ntfskit-cli`. The CLI also needs `vhdkit` and `diskkit` on
-crates.io, because crates.io requires **every** dependency of a published crate, optional ones included, to be on the
-registry. Either publish those two first or drop the `image` feature from the CLI before publishing it.
+## What was checked before publishing (2026-12-05)
 
-## `cargo package` results (2026-12-05)
-
-- `ntfskit`: `cargo package -p ntfskit --allow-dirty` packaged 54 files (530 KiB, 142 KiB compressed) and **verified**
+- `ntfskit`: `cargo package -p ntfskit --allow-dirty` packaged 54 files (530 KiB, 142 KiB compressed) and verified
   (it compiled the extracted crate). `Cargo.toml` carries an `include` allow-list, so a new file never ships by accident.
   Shipped: `src/**`, `tests/**`, `examples/**`, `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `LICENSE`, `PLAN.md`,
   `ROADMAP.md`, `docs/layout.md`, `docs/msrv.md`, `docs/sources.md`, `docs/publishing.md` and the tool configuration, plus
   `Cargo.toml`, `Cargo.lock` and cargo's own metadata. Not shipped: `AGENTS.md`, `.github/`, `.claude/`, `target/`, and the
   three extra crates. No disk image, capture, file extracted from the Windows image, credential or anything from
-  `D:\hyperv` is in the repository or in the list (the tests build their images in code; the real-volume harness reads a
+  `D:\hyperv` was in the repository or in the list (the tests build their images in code; the real-volume harness reads a
   file named by an environment variable that is not stored anywhere).
-- `ntfskit-cli`: `cargo package --list` is clean (`Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `src/*.rs`,
-  `tests/*.rs`, `tests/support/mod.rs`, tool configuration). `cargo package` itself **cannot verify yet**: it resolves
-  `ntfskit` (and the optional `vhdkit`, `diskkit`) from the crates.io index, and none is published. A default build of the
-  CLI in a clone without the sibling checkouts fails for the same reason; CI therefore does not build the CLI yet.
-
-`cargo publish --dry-run` was not run: it refuses a crate with `publish = false`, and a real publish is the owner's act.
-
-Two items for the owner to look at before the first publish:
-
-- **A 59-byte test vector from the [MS-XCA] section 3.3 example** is in `tests/lznt1.rs`, with its expansion. It is the
-  one piece of specification-derived data; no specification prose ships (`docs/sources.md` states facts and cites
-  sections). If that is not acceptable, replace it with a hand-built vector (the test would lose its normative anchor).
+- `ntfskit-cli`: `cargo package --list` was clean (`Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `src/*.rs`,
+  `tests/*.rs`, `tests/support/mod.rs`, tool configuration).
+- Specification-derived data that ships: a 59-byte test vector from the [MS-XCA] section 3.3 example, in
+  `tests/lznt1.rs`, with its expansion; no specification prose (`docs/sources.md` states facts and cites sections).
 - `docs/sources.md` and `ROADMAP.md` describe facts from two GFDL documents (libfsntfs, Linux-NTFS). Facts (offsets,
-  sizes) are used and prose is not copied; the owner should be comfortable with that statement before publishing.
+  sizes) are used and prose is not copied.
 
-## A release
+## Setup for Trusted Publishing
 
-Bump `version` in `Cargo.toml`, commit, tag `v<version>` and push the tag (the user does this, never an agent).
-`.github/workflows/release.yml` checks that the tag matches the version, runs the same checks as `ci`, lists the package,
-waits for the `release` environment approval, takes a short-lived token from `rust-lang/crates-io-auth-action` and runs
-`cargo publish -p ntfskit`. A published version cannot be deleted from crates.io, only yanked, so the approval and the
-package list are the safety. While `publish = false` is set, the last step fails, which is intended.
+- GitHub environment `release` in `b1tninja-labs/ntfskit`: exists (seen 2026-12-13), with a required reviewer and a
+  deployment policy allowing `v*` tags.
+- crates.io Trusted Publisher entries: **unverified**; nothing in the repository or the public API shows whether they
+  exist. Each crate needs its own (`ntfskit` and `ntfskit-cli`): the crate's Settings, Trusted Publishing, Add, GitHub:
+  repository owner `b1tninja-labs`, repository `ntfskit`, workflow filename `release.yml`, environment `release`. The
+  owner checks or adds them.
+- Once Trusted Publishing works, the owner revokes the API token used for the first publish.
+
+## The next release
+
+**Fix this first.** `release.yml` runs `cargo package --manifest-path ntfskit-cli/Cargo.toml --list` in its `verify`
+job and `cargo publish --manifest-path ntfskit-cli/Cargo.toml` in `publish`. The workflow checks out this repository
+only, and cargo cannot load the CLI's manifest without `../../vhdkit` and `../../diskkit`, even for optional
+dependencies (reproduced locally on 2026-12-13 in a copy without them). As written, `verify` fails and nothing is
+published. Either the workflow checks out the two sibling repositories where the paths expect them, or the CLI's
+manifest stops using paths for them.
+
+Then:
+
+1. Bump `version` in `Cargo.toml` and in `ntfskit-cli/Cargo.toml`. The workflow publishes both, and publishing an
+   already published CLI version fails. If the library's new version is outside `^0.1.0`, also update the CLI's
+   `ntfskit` requirement. Update `CHANGELOG.md` and the lock files.
+2. Commit, tag `v<version>` (the workflow compares it with the root `Cargo.toml` only) and push the tag. The owner does
+   this, never an agent.
+3. `release.yml` runs the same checks as `ci`, packages the library and lists the CLI's files, waits for the `release`
+   environment approval, takes a short-lived token from `rust-lang/crates-io-auth-action`, runs
+   `cargo publish -p ntfskit`, waits, and publishes the CLI.
+
+A published version cannot be deleted from crates.io, only yanked, so the approval and the package list are the safety.
+Some comments and step names in `release.yml` still describe the state before the first publish.
 
 ## Pinned actions
 
 The workflow pins each action to a commit, copied from rdpkit's `release.yml` (which looked them up on 2026-12-05):
 `actions/checkout` v6, `dtolnay/rust-toolchain` (stable) and `rust-lang/crates-io-auth-action` v1.0.6. Not
-re-verified here. `ci.yml` still uses floating tags; pin them the same way when `ci` is next edited.
-
-## ntfskit-cli
-
-A separate crate (own workspace, binary `ntfskit`), published second with `cargo publish --manifest-path
-ntfskit-cli/Cargo.toml` (as in `release.yml`; `-p` does not apply across workspaces). Blocked until: (1) `ntfskit` 0.1.0 is
-on crates.io; (2) `vhdkit` and `diskkit` are on crates.io, or the `image` feature and its two optional dependencies are
-removed from `ntfskit-cli/Cargo.toml`; (3) the owner registers the CLI as its own crate on crates.io (first publish with an
-API token, then its own Trusted Publisher entry for repository `ntfskit`, workflow `release.yml`, environment `release`).
+re-verified here. `ci.yml` still uses floating tags; pin them the same way when `ci` is next edited. `ci.yml` does not
+build the CLI.
