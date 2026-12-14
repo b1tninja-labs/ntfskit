@@ -23,13 +23,13 @@ path = "src/main.rs"
 
 [dependencies]
 ntfskit = { path = "..", version = "0.1.0" }
-# Only with `--features image`; these are sibling checkouts of the ntfskit repository.
-vhdkit = { path = "../../vhdkit", version = "0.1.0", optional = true }
-diskkit = { path = "../../diskkit", version = "0.1.0", optional = true }
+# Only with `--features image`; from crates.io (README.md says how to build against local checkouts instead).
+vhdkit = { version = "0.1.0", optional = true }
+diskkit = { version = "0.1.0", optional = true }
 
 [features]
 default = []
-# `--vhdx FILE` and `--partition N`: a GPT partition of a VHDX (needs ../../vhdkit and ../../diskkit).
+# `--vhdx FILE` and `--partition N`: a GPT partition of a VHDX, through `vhdkit` and `diskkit`.
 image = ["dep:vhdkit", "dep:diskkit"]
 
 [lints.rust]

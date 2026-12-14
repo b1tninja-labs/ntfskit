@@ -323,6 +323,15 @@ fn help_and_version() {
             out.contains("partition"),
             "the help says no partition tables"
         );
+        let (_, examples) = out
+            .split_once("\nEXAMPLES:\n")
+            .expect("an EXAMPLES section");
+        for command in ["info", "ls", "stat", "cat", "extract"] {
+            assert!(
+                examples.contains(&format!("    ntfskit {command} ")),
+                "no example of {command}: {examples}"
+            );
+        }
     }
     let r = run(&["--version"]);
     assert_eq!(r.code, 0);

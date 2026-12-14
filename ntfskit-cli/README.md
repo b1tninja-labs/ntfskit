@@ -21,14 +21,32 @@ it. Package `ntfskit-cli`, binary `ntfskit`, `unsafe_code = "forbid"`. Its only 
 `ntfskit`; argument parsing, JSON output and the FILETIME conversion are written by hand. Like the library, its
 command line and output are not promised stable.
 
-In the repository the dependencies are path dependencies (`..`, and the two below), so building from a clone needs the
-`vhdkit` and `diskkit` repositories checked out beside it, even without the `image` feature. Installing from crates.io
-does not. Build and test it from this directory:
+In the repository `ntfskit` is a path dependency (`..`); `vhdkit` and `diskkit` (feature `image`) come from crates.io,
+so a clone of this repository alone builds, with or without the feature. Build and test it from this directory:
 
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
     RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+
+Add `--features image` to the last three to cover the VHDX path.
+
+### Developing against local `vhdkit` and `diskkit` checkouts
+
+To try unreleased changes of either, check them out beside this repository and patch the registry. Either pass the
+patch on the command line, run from this directory:
+
+    cargo test --features image --config "patch.crates-io.vhdkit.path='../../vhdkit'" --config "patch.crates-io.diskkit.path='../../diskkit'"
+
+or add this to the end of `Cargo.toml` for the length of the work:
+
+    [patch.crates-io]
+    vhdkit = { path = "../../vhdkit" }
+    diskkit = { path = "../../diskkit" }
+
+Do not commit it, nor the `Cargo.lock` change it causes (the two entries lose their registry source and checksum). A
+checkout whose version does not satisfy the requirement in `Cargo.toml` is not used; cargo warns that the patch was
+unused.
 
 ## Commands
 
@@ -101,14 +119,12 @@ An existing file is never overwritten without `--force`. The volume is only ever
     ntfskit info --vhdx disk.vhdx                       # --partition largest is the default
 
 Reads the volume from a GPT partition of a VHDX through [`vhdkit`](https://crates.io/crates/vhdkit) and
-[`diskkit`](https://crates.io/crates/diskkit) (optional dependencies; path dependencies `../../vhdkit` and
-`../../diskkit` in the repository). The chain follows
+[`diskkit`](https://crates.io/crates/diskkit) (optional dependencies, from crates.io). The chain follows
 `ntfskit-realimage/tests/real_volume.rs`: GPT header at LBA 1 with 512-byte logical blocks (4Kn disks are not handled),
 the backup GPT in the last block if the primary does not parse or verify (one warning line on stderr),
 `--partition N` is the Nth *used* GPT entry counted from 1, `--partition largest` the largest. `--offset` and `--length`
-do not combine with `--vhdx`. Cargo lists the two optional dependencies in `Cargo.lock` even when the feature is off,
-and in a clone it cannot load the manifest without the sibling checkouts. Without the feature, `--vhdx` and
-`--partition` are usage errors, and the default build links only `ntfskit`.
+do not combine with `--vhdx`. Cargo lists the two optional dependencies in `Cargo.lock` even when the feature is off.
+Without the feature, `--vhdx` and `--partition` are usage errors, and the default build links only `ntfskit`.
 
 ## Status
 

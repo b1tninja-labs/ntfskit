@@ -8,9 +8,7 @@ name: release
 # Cargo.lock). `ntfskit-allocprobe` contains `unsafe` (a counting allocator) and stays `publish = false` permanently;
 # `ntfskit-realimage` is a test harness with sibling path dependencies and also never ships.
 #
-# Cargo cannot load ntfskit-cli/Cargo.toml without `../../vhdkit` and `../../diskkit`, even though they are optional, so
-# both jobs check out this repository into `ntfskit/` with those two beside it. They are at their default branch, whose
-# versions must satisfy the CLI's requirements.
+# `ntfskit-cli` takes `vhdkit` and `diskkit` from crates.io, so both jobs need only this repository.
 on:
   push:
     tags: ['v*']
@@ -19,21 +17,8 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ntfskit
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          path: ntfskit
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: b1tninja-labs/vhdkit
-          path: vhdkit
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: b1tninja-labs/diskkit
-          path: diskkit
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
@@ -56,30 +41,15 @@ jobs:
     environment: release
     permissions:
       id-token: write
-    defaults:
-      run:
-        working-directory: ntfskit
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          path: ntfskit
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: b1tninja-labs/vhdkit
-          path: vhdkit
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: b1tninja-labs/diskkit
-          path: diskkit
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
       - run: cargo publish -p ntfskit
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-      # The CLI resolves `ntfskit` from the index, so wait for it to appear. Its optional `vhdkit` and `diskkit`
-      # requirements (the `image` feature) must be satisfied by published versions, otherwise this step fails after
-      # `ntfskit` is already out (docs/publishing.md, "ntfskit-cli").
+      # The CLI resolves `ntfskit` from the index, so wait for it to appear.
       - name: Wait for the index
         run: sleep 60
       - run: cargo publish --manifest-path ntfskit-cli/Cargo.toml

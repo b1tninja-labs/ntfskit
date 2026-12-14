@@ -76,6 +76,16 @@ device names and trailing dots or spaces become `_`), never follows a reparse po
 each file under a temporary name and renames it when complete, and copies only the unnamed
 data stream unless --streams is given.
 
+EXAMPLES:
+    ntfskit info volume.img
+    ntfskit ls disk.img \"\\Windows\\System32\" --offset 1048576 --json
+    ntfskit stat volume.img \"\\Windows\\System32\\config\\SYSTEM\"
+    ntfskit cat volume.img \"\\Windows\\System32\\config\\SYSTEM\" > SYSTEM.hive
+    ntfskit extract volume.img \"\\Windows\\System32\\config\" out --streams
+
+    With the `image` feature, from partition 3 of a VHDX:
+    ntfskit ls --vhdx disk.vhdx --partition 3 \"\\Windows\"
+
 EXIT CODES:
     0 ok   1 usage error   2 bad volume, path or cap   3 I/O error
 ";
