@@ -91,8 +91,12 @@ crates.io, at the versions in `ntfskit-cli/Cargo.lock`; a new release of either 
 2. Commit, tag `v<version>` (the workflow compares it with the root `Cargo.toml` only) and push the tag. The owner does
    this, never an agent.
 3. `release.yml` runs the same checks as `ci`, packages the library and lists the CLI's files, waits for the `release`
-   environment approval, takes a short-lived token from `rust-lang/crates-io-auth-action`, runs
-   `cargo publish -p ntfskit`, waits, and publishes the CLI.
+   environment approval, takes a short-lived token from `rust-lang/crates-io-auth-action`, publishes `ntfskit`, waits,
+   and publishes the CLI. `verify` also runs the CLI's fmt, clippy and tests (default features and `--features image`).
+4. A partial publish can be re-run (re-run the failed jobs, or the workflow, from the same tag): each publish step asks
+   the crates.io sparse index (`.github/scripts/crate-published.sh CRATE VERSION`, no credentials) whether that exact
+   version exists and skips itself if so, so a re-run publishes only what is missing. If the index cannot be read the
+   step fails rather than guessing.
 
 A published version cannot be deleted from crates.io, only yanked, so the approval and the package list are the safety.
 
@@ -102,3 +106,11 @@ The workflow pins each action to a commit, copied from rdpkit's `release.yml` (w
 `actions/checkout` v6, `dtolnay/rust-toolchain` (stable) and `rust-lang/crates-io-auth-action` v1.0.6. Not
 re-verified here. `ci.yml` still uses floating tags; pin them the same way when its actions are next changed. Its `cli`
 job builds and tests the CLI, with and without `image`.
+
+## The MSRV job
+
+`rust-toolchain.toml` pins `stable`, which overrides the toolchain that `dtolnay/rust-toolchain@1.85` installs as the
+default. The `msrv` job therefore names the toolchain explicitly (`cargo +1.85 ...`), for the root crate and for
+`ntfskit-cli` with and without `--features image`. Published `vhdkit` and `diskkit` 0.1.0 declare `rust-version` 1.85,
+and the CLI tests passed on 1.85 locally with and without the feature (2026-12-19). `ci.yml` has not yet run on GitHub
+runners with this change.

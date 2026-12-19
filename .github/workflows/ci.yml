@@ -24,7 +24,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.85
-      - run: cargo test
+      # `rust-toolchain.toml` pins `stable` and overrides the default toolchain, so name 1.85 explicitly with `+1.85`.
+      - run: cargo +1.85 --version
+      - run: cargo +1.85 test
+      # The CLI declares rust-version 1.85 too; the published vhdkit and diskkit 0.1.0 declare 1.85 as well.
+      - run: cargo +1.85 test
+        working-directory: ntfskit-cli
+      - run: cargo +1.85 test --features image
+        working-directory: ntfskit-cli
   # ntfskit-cli depends on `..` by path and takes `vhdkit` and `diskkit` (the `image` feature) from crates.io.
   cli:
     runs-on: ubuntu-latest
