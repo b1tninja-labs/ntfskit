@@ -9,6 +9,8 @@
 //! entry states, and hold the attribute the entry describes. A list inside an extension record is
 //! ignored, so no cycle can loop.
 
+use std::collections::HashMap;
+
 use ntfskit::attr::{self, AttrType, Attribute, Form, StandardInformation};
 use ntfskit::attrlist::{self, ListEntry};
 use ntfskit::filename::{FileName, Namespace};
@@ -117,28 +119,49 @@ fn list_value<S: ByteSource>(
     Ok(Some(value))
 }
 
-/// Whether the file has a `$REPARSE_POINT`: in its base record (`record`), or only listed in its
+/// The most records whose answer [`ReparseCache`] keeps; past it, answers are not kept.
+pub const MAX_CACHED: usize = 65_536;
+
+/// Whether a file has a `$REPARSE_POINT`: in its base record, or only listed in its
 /// `$ATTRIBUTE_LIST` (the attribute is then in an extension record, which is not read). As the
 /// library's path resolution does, under the same caps; the whole list is walked, so a malformed
 /// one is an error.
-pub fn has_reparse<S: ByteSource>(
-    volume: &Volume<S>,
-    index: u64,
-    record: &FileRecord,
-) -> Result<bool, Error> {
-    for item in attr::walk(record.attributes_region()) {
-        if item?.attr_type() == AttrType::ReparsePoint {
-            return Ok(true);
+///
+/// The list (up to [`MAX_LIST_BYTES`]) is read only for a record that has one, and once per
+/// record: a file with many hard links is met once per name, and the answer is kept (for at most
+/// [`MAX_CACHED`] records).
+#[derive(Default)]
+pub struct ReparseCache {
+    answers: HashMap<u64, bool>,
+}
+
+impl ReparseCache {
+    pub fn has_reparse<S: ByteSource>(
+        &mut self,
+        volume: &Volume<S>,
+        index: u64,
+        record: &FileRecord,
+    ) -> Result<bool, Error> {
+        for item in attr::walk(record.attributes_region()) {
+            if item?.attr_type() == AttrType::ReparsePoint {
+                return Ok(true);
+            }
         }
+        if let Some(&answer) = self.answers.get(&index) {
+            return Ok(answer);
+        }
+        let Some(value) = list_value(volume, index, record)? else {
+            return Ok(false);
+        };
+        let mut found = false;
+        for entry in attrlist::walk(&value) {
+            found |= entry?.attr_type() == AttrType::ReparsePoint;
+        }
+        if self.answers.len() < MAX_CACHED {
+            self.answers.insert(index, found);
+        }
+        Ok(found)
     }
-    let Some(value) = list_value(volume, index, record)? else {
-        return Ok(false);
-    };
-    let mut found = false;
-    for entry in attrlist::walk(&value) {
-        found |= entry?.attr_type() == AttrType::ReparsePoint;
-    }
-    Ok(found)
 }
 
 /// Read extension record `at` of the base record `index` and check that it belongs to it.
@@ -245,4 +268,59 @@ pub fn gather<S: ByteSource>(
         return Err(Error::Corrupt("stream has no extent starting at VCN 0"));
     }
     Ok(facts)
+}
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// An image that counts the reads that touch cluster 280, where `many.txt`'s list lives.
+    struct Counting {
+        bytes: Vec<u8>,
+        list_reads: Cell<u32>,
+    }
+
+    impl ByteSource for Counting {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), Error> {
+            let (from, to) = (280 * 1024, 281 * 1024);
+            if offset < to && offset + buf.len() as u64 > from {
+                self.list_reads.set(self.list_reads.get() + 1);
+            }
+            self.bytes.as_slice().read_at(offset, buf)
+        }
+    }
+
+    #[test]
+    fn many_names_of_one_record_read_its_attribute_list_once() {
+        let bytes = support::build(support::Opts {
+            upcase: true,
+            many_links: 3,
+            ..support::Opts::default()
+        });
+        let source = Counting {
+            bytes,
+            list_reads: Cell::new(0),
+        };
+        let volume = Volume::open(source).unwrap();
+        let record = volume.read_record(59).unwrap();
+        let mut cache = ReparseCache::default();
+        for _ in 0..50 {
+            assert!(!cache.has_reparse(&volume, 59, &record).unwrap());
+        }
+        assert_eq!(volume.source().list_reads.get(), 1);
+        // A record without a list never reads one.
+        let hello = volume.read_record(6).unwrap();
+        assert!(!cache.has_reparse(&volume, 6, &hello).unwrap());
+        assert_eq!(volume.source().list_reads.get(), 1);
+    }
 }

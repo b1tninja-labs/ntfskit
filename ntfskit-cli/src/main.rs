@@ -93,6 +93,7 @@ EXIT CODES:
 ";
 
 /// Why the run failed: the exit code and a one-line message.
+#[derive(Debug)]
 pub struct Failure {
     code: u8,
     message: String,

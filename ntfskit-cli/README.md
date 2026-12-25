@@ -76,8 +76,10 @@ stderr and folds ASCII only.
 RFC 8259; an unpaired UTF-16 surrogate in a name prints as U+FFFD. Errors are never JSON: they are one line on stderr.
 
 Names come from the image, so they are never written raw: in text output and on stderr, control characters (C0, DEL,
-C1) and bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) are shown as `\u{...}`; in
-JSON they are `\u....` escapes. `cat` writes the file's bytes as they are.
+C1), bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and invisible characters
+(U+00AD, U+200B to U+200D, U+2028, U+2029, U+2060 to U+2064, U+FEFF, U+E0000 to U+E007F) are shown as `\u{...}`; in
+JSON they are `\u....` escapes. U+200D is among them, so an emoji joined with it shows as its parts with `\u{200d}`
+between them (and becomes `_` in a file name) rather than as one glyph. `cat` writes the file's bytes as they are.
 
 ### Locating the volume
 
@@ -89,7 +91,8 @@ window; by default the window runs to the end of the file.
 ### `extract` and hostile input
 
 NTFS names can hold characters, device names and shapes a host file system must not receive. Every name is sanitized
-before it is joined to its directory: control characters, bidirectional controls and `<>:"/\|?*` become `_`, a
+before it is joined to its directory: control characters, bidirectional controls, the invisible characters above and
+`<>:"/\|?*` become `_`, a name starting with `.ntfskit-tmp-` (any case, reserved for temporary files) gets a leading `_`, a
 trailing dot or space becomes `_` (so `.` and `..` cannot occur), a Windows device name (`CON`, `NUL`, `COM1`, `COM¹`,
 `CONIN$`, ...) gets a leading `_`, an empty name becomes `_`, a name over 200 bytes is cut, and names that collide after
 sanitizing (case-insensitively) get `~1`, `~2`. The join is then checked to be exactly one plain component directly below
@@ -100,8 +103,8 @@ file. When something already answers to a name, `extract` asks the host what it 
 more than case, the name counts as taken and the entry gets `~N`, with `--force` too, for files, directories and streams.
 
 Reparse points are never followed, whether the `$REPARSE_POINT` is in the file's record or only named by its
-`$ATTRIBUTE_LIST`. They and a directory that lists itself or an ancestor are skipped and reported; these alone leave the
-exit code 0.
+`$ATTRIBUTE_LIST`. They (also when one is the path named on the command line) and a directory that lists itself or an
+ancestor are skipped and reported; these alone leave the exit code 0.
 
 A **bad entry** does not stop the run: an unreadable record, a torn or corrupt file or directory, an encrypted or
 unsupported stream, a file over `--max`, a directory nested too deep, a stale file reference, a record not in use, a
@@ -111,7 +114,7 @@ report keeps the first 10,000 skips (paths cut to 1,024 bytes) and counts the re
 `skipped_omitted` in JSON.
 
 Limits (the three that bound the whole run stop it at once, with exit 2 and a one-line message, as does a failure to
-write the output):
+write the output, and so does an existing file without `--force`):
 
 | limit | default | flag |
 | --- | --- | --- |
@@ -120,11 +123,14 @@ write the output):
 | files and directories created | 100,000 | `--max-files` |
 | directory nesting | 64 | fixed |
 | directory entries looked at, DOS twins included | 1,000,000 | fixed |
+| entries of one directory with `--streams` | 100,000 | fixed (over it: exit 2; extract a subdirectory) |
 
-Each file is written under a temporary name (`.ntfskit-tmp-...`) in its destination directory and renamed when
-complete; a failure removes the temporary file, so no partial file is left. Files finished before a later refusal stay.
-An existing file is never overwritten without `--force`, and with it is replaced by the rename alone: if that fails the
-old file is still there (on Windows a read-only file is such a case: exit 3). The volume is only ever read.
+Each file is written under a temporary name (`.ntfskit-tmp-<pid>-<n>`) in its destination directory and published when
+complete; a failure removes the temporary file, so no partial file is left (a hard kill or power loss can leave one; it
+is safe to delete, and a later run skips a temporary name that is taken). Files finished before a later refusal stay.
+Without `--force` the file is published with a hard link, which fails if the target exists, so a file that appears during
+the copy is never replaced. With `--force` it is replaced by the rename alone: if that fails the old file is still
+there (on Windows a read-only file is such a case: exit 3). The volume is only ever read.
 
 ## Exit codes
 
@@ -182,7 +188,7 @@ Honest limits:
   short names (vfat) does not, so an alias there is not recognized. The end-to-end test of the alias case runs only when
   the temporary directory is on a volume that creates 8.3 names; the decision itself is unit-tested everywhere.
 - An I/O failure in the middle of a read (exit 3 from the volume source) is mapped in code but not exercised by a test.
-- The overwrite check and the final rename are not one atomic step: a file created by someone else in between is
-  replaced, on Windows as on Unix.
+- On an output file system without hard links, the no-overwrite publish falls back to a check right before the rename:
+  a file created by someone else in that instant is replaced.
 
 What is left: whatever the owner asks for. Never planned: write, repair, format or mount commands. Read-only is a design rule.
