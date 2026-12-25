@@ -10,11 +10,11 @@ checksum = "95cb9ad14738271c45210daf32de0d6e151f1f7b4901db34b72de7d25fc167c1"
 
 [[package]]
 name = "ntfskit"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "ntfskit-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "diskkit",
  "ntfskit",
