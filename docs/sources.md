@@ -492,3 +492,18 @@ extension record is read, and the entry's reference, id and sequence are not che
 path. The list is walked whole under the 1 MiB and 1,024-entry caps, and a malformed list is an error. Derived images
 only; not checked on a real volume.
 
+### Full read (2026-12-25)
+
+Same image, `ntfskit-realimage/tests/fullread.rs` (release, 55 s; counts only, content hashed with FNV-1a and dropped,
+never kept or printed). Every in-use base record's unnamed `$DATA` (82,238 streams; 4 files have none) and every named
+attribute of the base records (128,118 streams) was read completely, 11,558,327,475 bytes per pass. The exception is the
+one stream over 512 MiB (68,375,425,024 bytes, record 8, presumably `$BadClus`'s sparse `$Bad`), read as its first and last
+MiB plus 64 evenly spaced 1 MiB windows. Two buffer shapes (1 MiB reads; alternating 4,093 and 65,537 bytes from a shifted
+start) hash identically for every stream. `Stream::extents` tiles every uncompressed stream exactly (210,401 extents: in
+order, no gap, no overlap, none empty, none outside the partition, equal neighbours merged), whole and over a middle
+range. A third pass (extents plus direct source reads, zeros for Zero extents) matched `read_at`, but only that one stream
+has a Zero extent, so sparse handling and the initialized-size boundary are barely exercised on this image. 0 errors, 0
+mismatches, 0 panics. The one compressed stream has no extents by design and was read through `read_at` in both passes.
+Still unconfirmed on a real volume: sparse files, uninitialized tails, encrypted attributes and cluster sizes other than
+this volume's. Named streams that live only in extension records are not enumerated by the harness.
+
