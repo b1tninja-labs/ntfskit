@@ -21,16 +21,17 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ntfskit::attr::AttrType;
 use ntfskit::dir::Directory;
-use ntfskit::path::FLAG_REPARSE;
+use ntfskit::path::{self, FLAG_REPARSE};
 use ntfskit::volume::Volume;
 use ntfskit::{ByteSource, Error};
 
-use crate::cmd::{CHUNK, Child, Listing, children, load_upcase, resolve_or_fail};
-use crate::facts::{self, Want};
+use crate::cmd::{CHUNK, Child, Listing, children, load_upcase};
+use crate::facts::{self, ReparseCache, Want};
 use crate::json::{self, Obj};
 use crate::text::{clip, escape, is_unsafe};
 use crate::{Failure, emit};
@@ -45,6 +46,14 @@ const MAX_NAME_BYTES: usize = 200;
 pub const MAX_SKIPPED: usize = 10_000;
 /// The longest path kept in the report, in bytes as printed (escapes included).
 pub const MAX_SHOWN_BYTES: usize = 1024;
+/// The most files and directories of one directory whose named streams wait to be written
+/// (`--streams`). Each costs at most about 1 KB, so the list stays near 100 MB; a directory with
+/// more entries stops the run (exit 2) instead of growing without bound.
+pub const MAX_PENDING: usize = 100_000;
+/// How many attempts at a free temporary name before giving up.
+const TEMP_TRIES: u32 = 1000;
+/// The prefix of the temporary names, reserved in [`sanitize`].
+const TEMP_PREFIX: &str = ".ntfskit-tmp-";
 
 /// The caps and switches of one run.
 pub struct Limits {
@@ -56,12 +65,56 @@ pub struct Limits {
     pub streams: bool,
 }
 
-/// A file or directory whose named streams are still to be written beside it.
+/// A file or directory whose named streams are still to be written beside it. It holds the
+/// volume path as the parent's text (shared by all the entries of a directory) and the entry's
+/// own name, so a directory of many entries does not copy its long path into each.
 struct Pending {
     index: u64,
     /// The host name of the file or directory (empty for the root).
     base: String,
-    shown: String,
+    /// The volume path of the directory holding the entry, or of the entry itself when `leaf` is `None`.
+    parent: Rc<str>,
+    /// The entry's name on the volume.
+    leaf: Option<Box<str>>,
+}
+
+impl Pending {
+    fn child(index: u64, base: String, parent: &Rc<str>, leaf: &str) -> Self {
+        Self {
+            index,
+            base,
+            parent: Rc::clone(parent),
+            leaf: Some(leaf.into()),
+        }
+    }
+
+    fn whole(index: u64, base: String, shown: &str) -> Self {
+        Self {
+            index,
+            base,
+            parent: shown.into(),
+            leaf: None,
+        }
+    }
+
+    /// The volume path, built when a message or a stream file needs it.
+    fn shown(&self) -> String {
+        match &self.leaf {
+            None => self.parent.to_string(),
+            Some(leaf) => format!("{}\\{leaf}", self.parent.trim_end_matches('\\')),
+        }
+    }
+}
+
+/// Add `item` unless `cap` entries wait already.
+fn push_pending(pending: &mut Vec<Pending>, item: Pending, cap: usize) -> Result<(), Failure> {
+    if pending.len() >= cap {
+        return Err(Failure::bad(format!(
+            "more than {cap} entries in one directory with --streams; extract a subdirectory or leave --streams out"
+        )));
+    }
+    pending.push(item);
+    Ok(())
 }
 
 /// Windows device names, refused as file names on that host and renamed everywhere.
@@ -82,7 +135,9 @@ fn reserved(stem: &str) -> bool {
     })
 }
 
-/// A name safe to create on any host: control characters, bidirectional controls and `<>:"/\|?*` become `_`; a trailing
+/// A name safe to create on any host: control characters, bidirectional controls, invisible
+/// formatting characters (see [`is_unsafe`]) and `<>:"/\|?*` become `_`; a name that starts
+/// with the temporary prefix (any case) gets a leading `_`; a trailing
 /// dot or space becomes `_` (so `.` and `..` are never produced); a Windows device name gets a
 /// leading `_`; an empty name becomes `_`; a very long name is cut. Unpaired surrogates were
 /// already U+FFFD when the name was decoded.
@@ -97,6 +152,9 @@ pub fn sanitize(name: &str) -> String {
             }
         })
         .collect();
+    if s.to_ascii_lowercase().starts_with(TEMP_PREFIX) {
+        s.insert(0, '_');
+    }
     while s.len() > MAX_NAME_BYTES {
         s.pop();
     }
@@ -272,6 +330,7 @@ struct Run<'a, S: ByteSource> {
     visits: u64,
     report: Report,
     buf: Vec<u8>,
+    reparse: ReparseCache,
 }
 
 fn io_failure(what: &str, path: &Path, e: &std::io::Error) -> Failure {
@@ -282,6 +341,58 @@ fn io_failure(what: &str, path: &Path, e: &std::io::Error) -> Failure {
 /// host, and leaves it as it was when it fails, so nothing is removed first.
 fn replace(tmp: &Path, target: &Path) -> std::io::Result<()> {
     fs::rename(tmp, target)
+}
+
+/// Put the finished temporary file at `target`. With `force`, an existing file is replaced.
+/// Without it nothing is: the file is linked in (which fails with `AlreadyExists` if `target`
+/// exists, atomically) and the temporary name is removed. Where hard links are not supported,
+/// a check right before the rename is all there is, and a file created between the check and
+/// the rename is replaced.
+fn publish(tmp: &Path, target: &Path, force: bool) -> std::io::Result<()> {
+    publish_with(tmp, target, force, |from, to| fs::hard_link(from, to))
+}
+
+fn publish_with(
+    tmp: &Path,
+    target: &Path,
+    force: bool,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if force {
+        return replace(tmp, target);
+    }
+    match link(tmp, target) {
+        Ok(()) => {
+            let _ = fs::remove_file(tmp);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => {
+            if fs::symlink_metadata(target).is_ok() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            replace(tmp, target)
+        }
+    }
+}
+
+/// Create a new file with a temporary name in `dir`, skipping names already taken.
+fn create_temp(dir: &Path) -> Result<(fs::File, PathBuf), Failure> {
+    let mut last = None;
+    for _ in 0..TEMP_TRIES {
+        let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{TEMP_PREFIX}{}-{n}", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((file, path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(path),
+            Err(e) => return Err(io_failure("cannot create", &path, &e)),
+        }
+    }
+    Err(Failure::io(format!(
+        "no free temporary name in {} (last tried {})",
+        dir.display(),
+        last.map_or_else(String::new, |p| p.display().to_string())
+    )))
 }
 
 /// Count the entries of one directory against [`MAX_VISITS`], DOS twins included.
@@ -376,13 +487,7 @@ impl<S: ByteSource> Run<'_, S> {
             .into());
         }
         let dir = target.parent().unwrap_or_else(|| Path::new("."));
-        let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = dir.join(format!(".ntfskit-tmp-{}-{n}", std::process::id()));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)
-            .map_err(|e| io_failure("cannot create", &tmp_path, &e))?;
+        let (mut file, tmp_path) = create_temp(dir)?;
         let mut temp = Temp {
             path: tmp_path,
             keep: false,
@@ -404,7 +509,16 @@ impl<S: ByteSource> Run<'_, S> {
         file.flush()
             .map_err(|e| io_failure("cannot write", &temp.path, &e))?;
         drop(file);
-        replace(&temp.path, target).map_err(|e| io_failure("cannot create", target, &e))?;
+        publish(&temp.path, target, self.limits.force).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                Failure::bad(format!(
+                    "{} exists; pass --force to overwrite",
+                    target.display()
+                ))
+            } else {
+                io_failure("cannot create", target, &e)
+            }
+        })?;
         temp.keep = true;
         self.files += 1;
         self.bytes += size;
@@ -439,12 +553,12 @@ impl<S: ByteSource> Run<'_, S> {
             Err(Error::Source) => return Err(Error::Source.into()),
             Err(e) => {
                 let reason = format!("named streams unreadable: {e}");
-                self.report.error(&owner.shown, reason);
+                self.report.error(&owner.shown(), reason);
                 return Ok(());
             }
         };
         for stream in facts.streams.iter().filter(|s| !s.name.is_empty()) {
-            let shown = format!("{}:{}", owner.shown, stream.name);
+            let shown = format!("{}:{}", owner.shown(), stream.name);
             if !stream.exact_name {
                 self.report.error(&shown, "stream name is not valid UTF-16");
                 continue;
@@ -480,12 +594,17 @@ impl<S: ByteSource> Run<'_, S> {
         let listing = children(&directory)?;
         count_visits(&mut self.visits, &listing)?;
         let mut used = Names::default();
+        let parent: Rc<str> = if self.limits.streams {
+            shown.into()
+        } else {
+            "".into()
+        };
         for child in listing.children {
             self.copy_child(
                 &child,
                 dir_index,
                 dest,
-                shown,
+                (shown, &parent),
                 &mut used,
                 stack,
                 &mut pending,
@@ -503,7 +622,7 @@ impl<S: ByteSource> Run<'_, S> {
         child: &Child,
         dir_index: u64,
         dest: &Path,
-        shown: &str,
+        (shown, parent): (&str, &Rc<str>),
         used: &mut Names,
         stack: &mut Vec<u64>,
         pending: &mut Vec<Pending>,
@@ -538,7 +657,7 @@ impl<S: ByteSource> Run<'_, S> {
             self.report.error(&child_shown, "record not in use");
             return Ok(());
         }
-        match facts::has_reparse(self.volume, index, &record) {
+        match self.reparse.has_reparse(self.volume, index, &record) {
             Ok(false) => {}
             Ok(true) => {
                 self.report.skip(&child_shown, "reparse point");
@@ -549,11 +668,11 @@ impl<S: ByteSource> Run<'_, S> {
         let name = used.claim(&child.name, |n| is_alias(dest, n));
         let target = join_checked(dest, &name)?;
         if self.limits.streams {
-            pending.push(Pending {
-                index,
-                base: name,
-                shown: child_shown.clone(),
-            });
+            push_pending(
+                pending,
+                Pending::child(index, name, parent, &child.name),
+                MAX_PENDING,
+            )?;
         }
         let result = if record.is_directory() {
             self.make_dir(&target)?;
@@ -576,7 +695,23 @@ pub fn extract<S: ByteSource>(
     json: bool,
 ) -> Result<(), Failure> {
     let upcase = load_upcase(volume);
-    let resolved = resolve_or_fail(volume, &upcase, path_text)?;
+    let resolved = match path::resolve(volume, &upcase, path_text) {
+        Ok(Some(resolved)) => Some(resolved),
+        Ok(None) => {
+            return Err(Failure::bad(format!(
+                "no such file or directory: {path_text}"
+            )));
+        }
+        // The path named a reparse point (or went through one): the same policy as for the
+        // children, skip and report, when everything above the last component resolves.
+        Err(e)
+            if e == Error::Unsupported("reparse point")
+                && parent_resolves(volume, &upcase, path_text) =>
+        {
+            None
+        }
+        Err(e) => return Err(e.into()),
+    };
     fs::create_dir_all(outdir).map_err(|e| io_failure("cannot create", outdir, &e))?;
     let mut run = Run {
         volume,
@@ -589,20 +724,21 @@ pub fn extract<S: ByteSource>(
         visits: 0,
         report: Report::default(),
         buf: vec![0u8; CHUNK],
+        reparse: ReparseCache::default(),
     };
     let last = path_text
         .split(['\\', '/'])
         .rfind(|part| !part.is_empty() && *part != ".");
     let shown = format!("\\{}", path_text.trim_matches(['\\', '/']));
+    let Some(resolved) = resolved else {
+        run.report.skip(&shown, "reparse point");
+        return finish(&run, outdir, json);
+    };
     match last {
         None => {
             // The root: its entries go straight into the output directory.
             let pending = if limits.streams {
-                vec![Pending {
-                    index: resolved.index,
-                    base: String::new(),
-                    shown: "\\".to_owned(),
-                }]
+                vec![Pending::whole(resolved.index, String::new(), "\\")]
             } else {
                 Vec::new()
             };
@@ -613,6 +749,17 @@ pub fn extract<S: ByteSource>(
             let mut used = Names::default();
             let base = used.claim(part, |n| is_alias(outdir, n));
             let target = join_checked(outdir, &base)?;
+            match run
+                .reparse
+                .has_reparse(volume, resolved.index, &resolved.record)
+            {
+                Ok(false) => {}
+                Ok(true) => {
+                    run.report.skip(&shown, "reparse point");
+                    return finish(&run, outdir, json);
+                }
+                Err(e) => return Err(Fault::from(e).into_failure(&shown)),
+            }
             if resolved.record.is_directory() {
                 run.make_dir(&target)?;
                 run.walk(resolved.index, &target, &shown, &mut Vec::new(), Vec::new())
@@ -622,16 +769,30 @@ pub fn extract<S: ByteSource>(
                     .map_err(|f| f.into_failure(&shown))?;
             }
             if limits.streams {
-                let owner = Pending {
-                    index: resolved.index,
-                    base,
-                    shown,
-                };
+                let owner = Pending::whole(resolved.index, base, &shown);
                 run.write_streams(&owner, outdir, &mut used)?;
             }
         }
     }
     finish(&run, outdir, json)
+}
+
+/// Whether the path without its last component resolves (to anything), so that a reparse point
+/// reported for the path is the last component itself.
+fn parent_resolves<S: ByteSource>(
+    volume: &Volume<S>,
+    upcase: &ntfskit::path::UpCase,
+    path_text: &str,
+) -> bool {
+    let mut parts: Vec<&str> = path_text
+        .split(['\\', '/'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    parts.pop();
+    matches!(
+        path::resolve(volume, upcase, &parts.join("\\")),
+        Ok(Some(_))
+    )
 }
 
 /// Print what was done; an error when any entry could not be copied.
@@ -832,6 +993,142 @@ mod tests {
         fs::write(&tmp, b"new").unwrap();
         replace(&tmp, &target).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sanitize_replaces_invisible_characters_and_reserves_the_temp_prefix() {
+        for (input, expected) in [
+            ("a\u{2028}b\u{2029}c", "a_b_c"),
+            ("a\u{200b}\u{200c}\u{200d}b", "a___b"),
+            ("a\u{2060}\u{2064}b\u{feff}c\u{ad}d", "a__b_c_d"),
+            ("a\u{e0041}\u{e007f}b", "a__b"),
+            // An emoji sequence loses its joiner: the parts stay, the join is `_`.
+            ("\u{1f468}\u{200d}\u{1f469}", "\u{1f468}_\u{1f469}"),
+            (".ntfskit-tmp-1-2", "_.ntfskit-tmp-1-2"),
+            (".NtfsKit-TMP-9", "_.NtfsKit-TMP-9"),
+            (".ntfskit-tmp", ".ntfskit-tmp"),
+        ] {
+            assert_eq!(sanitize(input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_pending_entry_shares_its_parents_path() {
+        let parent: Rc<str> = format!("\\{}", "p".repeat(48_000)).into();
+        let items: Vec<Pending> = (0..1000u64)
+            .map(|i| Pending::child(i, format!("n{i}"), &parent, &format!("n{i}")))
+            .collect();
+        assert_eq!(
+            Rc::strong_count(&parent),
+            1001,
+            "the path is shared, not copied"
+        );
+        let own: usize = items
+            .iter()
+            .map(|p| p.base.len() + p.leaf.as_ref().map_or(0, |l| l.len()))
+            .sum();
+        assert!(own < 1000 * 16, "{own} bytes of text of its own");
+        assert!(std::mem::size_of::<Pending>() <= 80);
+        assert_eq!(items[7].shown(), format!("{parent}\\n7"));
+        let root: Rc<str> = "\\".into();
+        assert_eq!(Pending::child(1, String::new(), &root, "a").shown(), "\\a");
+        assert_eq!(Pending::whole(1, String::new(), "\\x\\y").shown(), "\\x\\y");
+    }
+
+    #[test]
+    fn pending_owners_are_capped() {
+        let parent: Rc<str> = "\\".into();
+        let mut pending = Vec::new();
+        for i in 0..3u64 {
+            push_pending(
+                &mut pending,
+                Pending::child(i, String::new(), &parent, "a"),
+                3,
+            )
+            .unwrap();
+        }
+        let err = push_pending(
+            &mut pending,
+            Pending::child(9, String::new(), &parent, "a"),
+            3,
+        );
+        assert!(err.is_err());
+        assert_eq!(pending.len(), 3);
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ntfskit-cli-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_file_that_appears_before_the_publish_is_not_replaced() {
+        let dir = scratch("publish");
+        let (tmp, target) = (dir.join("tmp"), dir.join("target"));
+        fs::write(&tmp, b"new").unwrap();
+        // The target is created after the early check and the copy, right before the publish.
+        fs::write(&target, b"theirs").unwrap();
+        let e = publish(&tmp, &target, false).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), b"theirs");
+        assert!(
+            tmp.exists(),
+            "the temporary file is left for its guard to remove"
+        );
+        // `--force` replaces it.
+        publish(&tmp, &target, true).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        // An absent target gets the file and the temporary name is gone.
+        fs::write(&tmp, b"again").unwrap();
+        fs::remove_file(&target).unwrap();
+        publish(&tmp, &target, false).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"again");
+        assert!(!tmp.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn without_hard_links_the_publish_rechecks_and_renames() {
+        let dir = scratch("nolink");
+        let (tmp, target) = (dir.join("tmp"), dir.join("target"));
+        let no_links = |_: &Path, _: &Path| -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+        };
+        fs::write(&tmp, b"new").unwrap();
+        publish_with(&tmp, &target, false, no_links).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        fs::write(&tmp, b"newer").unwrap();
+        let e = publish_with(&tmp, &target, false, no_links).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_taken_temporary_name_is_skipped() {
+        let dir = scratch("tmpname");
+        let pid = std::process::id();
+        // Leftovers of a killed run, for the next counter values and a few after.
+        let next = TEMP_COUNTER.load(Ordering::Relaxed);
+        for n in next..next + 5 {
+            fs::write(dir.join(format!("{TEMP_PREFIX}{pid}-{n}")), b"stale").unwrap();
+        }
+        let (file, path) = create_temp(&dir).unwrap();
+        drop(file);
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"",
+            "a fresh file, not a stale one"
+        );
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(TEMP_PREFIX)
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

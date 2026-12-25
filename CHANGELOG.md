@@ -5,6 +5,13 @@
 - `ntfskit-cli`: `extract` now exits 2 when it skips a stale file reference, a record not in use or a stream name that is
   not UTF-16 (reparse points and directory loops still exit 0). `stat` lists a DOS name unless a non-DOS name has the
   same parent.
+- `ntfskit-cli` `extract`: without `--force` a file is published with a hard link, so one that appears during the copy
+  is not replaced (a check before the rename where hard links are unsupported); a temporary name that is taken is
+  skipped and `sanitize` reserves the `.ntfskit-tmp-` prefix; `--streams` keeps a shared parent path per directory
+  instead of one copy per entry and stops past 100,000 entries in a directory (exit 2); a reparse point named as the path
+  is skipped and reported (exit 0) like the children; U+2028, U+2029, the zero-width characters (U+200B to U+200D,
+  U+2060 to U+2064, U+FEFF), U+00AD and the tag characters are escaped in output and replaced in file names; the
+  `$ATTRIBUTE_LIST` of a hard-linked file is read once.
 
 ## 0.1.1 (2026-12-14)
 

@@ -1001,15 +1001,19 @@ impl Run {
 }
 
 /// Run the built `ntfskit` binary with `args`.
+// Also compiled into the unit tests of `facts.rs`, which never call it.
+#[allow(clippy::option_env_unwrap)]
 pub fn run(args: &[&str]) -> Run {
     let Output {
         status,
         stdout,
         stderr,
-    } = Command::new(env!("CARGO_BIN_EXE_ntfskit"))
-        .args(args)
-        .output()
-        .unwrap();
+    } = Command::new(
+        option_env!("CARGO_BIN_EXE_ntfskit").expect("only integration tests run the binary"),
+    )
+    .args(args)
+    .output()
+    .unwrap();
     Run {
         code: status.code().unwrap(),
         stdout,
