@@ -3,5 +3,21 @@
 version = 4
 
 [[package]]
+name = "diskkit"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95cb9ad14738271c45210daf32de0d6e151f1f7b4901db34b72de7d25fc167c1"
+
+[[package]]
 name = "ntfskit"
-version = "0.1.2"
+version = "0.2.0"
+dependencies = [
+ "diskkit",
+ "vhdkit",
+]
+
+[[package]]
+name = "vhdkit"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dac8679150d14fab61004447f9e34948639c53826fa4dc14a2ea5d9e2598f48d"

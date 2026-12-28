@@ -2,6 +2,7 @@
 //!
 //! Read-only, positioned reads only. Prints structure facts, never file content.
 
+#![cfg(all(windows, feature = "image"))]
 #![allow(clippy::too_many_lines)] // long survey tests print structure facts one after another
 
 use std::os::windows::fs::FileExt;

@@ -7,6 +7,7 @@
 //! counts, error classes, record numbers and sizes: never a file name, a path or a byte of content.
 //! Content is hashed (FNV-1a) and dropped. Run it with `--release`.
 
+#![cfg(all(windows, feature = "image"))]
 #![allow(
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
@@ -432,18 +433,14 @@ fn do_stream(
             None
         }
     };
-    if let (Some(x), Some(y)) = (ha, hb)
-        && x != y
-    {
+    if matches!((ha, hb), (Some(x), Some(y)) if x != y) {
         ev.add(format!("{label} MISMATCH pass A != pass B"), rec);
     }
     if zero && !compressed {
         match pass_c(s, src, &wins, big) {
             Ok(hc) => {
                 tot.bytes_c += read;
-                if let Some(x) = ha
-                    && x != hc
-                {
+                if ha.is_some_and(|x| x != hc) {
                     ev.add(format!("{label} MISMATCH extents pass != read_at"), rec);
                 }
             }

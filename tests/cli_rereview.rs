@@ -1,5 +1,6 @@
 //! Findings of the second re-review of `extract`, against the built binary. Derived images only.
 
+#[path = "cli_support/mod.rs"]
 mod support;
 
 use support::{Opts, TempDir, TempFile, build, run};

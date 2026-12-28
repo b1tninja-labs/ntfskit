@@ -385,8 +385,8 @@ virtual, 512-byte logical sectors; a GPT disk whose largest partition is the Win
 The file was opened read-only through positioned reads, never mounted or written, never copied; no file name or content is
 stored in the repository or printed (the tests print structure counts and one four-byte signature check). The chain is
 `vhdkit` (VHDX) -> `diskkit` (GPT) -> `ntfskit` -> the first bytes of `\Windows\System32\config\SYSTEM`, which read
-`regf`. The harness is `ntfskit-realimage/` (its own workspace, env-gated by `NTFSKIT_REAL_IMAGE`, needs sibling
-checkouts of `vhdkit` and `diskkit`; not part of the root gates). Survey over all 112,896 MFT records. **This is one
+`regf`. The harness was `ntfskit-realimage/`, now `tests/real_volume.rs` (feature `image`, env-gated by
+`NTFSKIT_REAL_IMAGE`). Survey over all 112,896 MFT records. **This is one
 volume, written by one Windows version, 512-byte sectors only.**
 
 ### Confirmed by the real bytes
@@ -443,7 +443,7 @@ volume, written by one Windows version, 512-byte sectors only.**
 
 ### Whole-volume sweep (2026-12-05)
 
-Same image, read only through `ntfskit-realimage/tests/sweep.rs` (`sweep_a_directories`, `sweep_b_streams`,
+Same image, read only through `tests/real_sweep.rs` (`sweep_a_directories`, `sweep_b_streams`,
 `sweep_d_paths`); counts only, nothing printed or stored.
 
 - **Directories.** All 26,954 in-use base directory records open and list (231,494 entries; 356 empty; the largest has
@@ -494,7 +494,7 @@ only; not checked on a real volume.
 
 ### Full read (2026-12-25)
 
-Same image, `ntfskit-realimage/tests/fullread.rs` (release, 55 s; counts only, content hashed with FNV-1a and dropped,
+Same image, `tests/real_fullread.rs` (release, 55 s; counts only, content hashed with FNV-1a and dropped,
 never kept or printed). Every in-use base record's unnamed `$DATA` (82,238 streams; 4 files have none) and every named
 attribute of the base records (128,118 streams) was read completely, 11,558,327,475 bytes per pass. The exception is the
 one stream over 512 MiB (68,375,425,024 bytes, record 8, presumably `$BadClus`'s sparse `$Bad`), read as its first and last

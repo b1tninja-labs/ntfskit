@@ -1,5 +1,6 @@
 //! Hostile volumes against the built binary (see `support::review_fixtures`). Derived, not real.
 
+#[path = "cli_support/mod.rs"]
 mod support;
 
 use support::{Opts, Run, TempDir, TempFile, build, run};

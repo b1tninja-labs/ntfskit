@@ -1,6 +1,6 @@
-# ntfskit-cli
+# The `ntfskit` command-line tool
 
-A command-line front end of [`ntfskit`](https://crates.io/crates/ntfskit) that reads **one NTFS volume** from an image file, read-only:
+The `ntfskit` program reads **one NTFS volume** from an image file, read-only:
 
     ntfskit info    <image> [--offset BYTES] [--length BYTES] [--json]
     ntfskit ls      <image> <path> [--offset BYTES] [--json]
@@ -11,42 +11,17 @@ A command-line front end of [`ntfskit`](https://crates.io/crates/ntfskit) that r
     ntfskit --help | -h
     ntfskit --version
 
-Install it from [crates.io](https://crates.io/crates/ntfskit-cli) (the installed binary is `ntfskit`):
+Install it from [crates.io](https://crates.io/crates/ntfskit); the program is behind the `cli` feature:
 
-    cargo install ntfskit-cli
-    cargo install ntfskit-cli --features image    # adds --vhdx and --partition
+    cargo install ntfskit --features cli
+    cargo install ntfskit --features image    # also --vhdx and --partition
 
-It is a separate crate with its own `[workspace]`, so the root `ntfskit` crate stays I/O-free and its gates never build
-it. Package `ntfskit-cli`, binary `ntfskit`, `unsafe_code = "forbid"`. Its only dependency in a default build is
-`ntfskit`; argument parsing, JSON output and the FILETIME conversion are written by hand. Like the library, its
-command line and output are not promised stable.
+It lives in `src/bin/ntfskit/`. `unsafe_code = "forbid"` covers it, and with `cli` alone it has no dependencies:
+argument parsing, JSON output and the FILETIME conversion are written by hand. Its command line and output are not
+promised stable. Up to 0.1.2 it was a separate crate, `ntfskit-cli`, which gets no further releases.
 
-In the repository `ntfskit` is a path dependency (`..`); `vhdkit` and `diskkit` (feature `image`) come from crates.io,
-so a clone of this repository alone builds, with or without the feature. Build and test it from this directory:
-
-    cargo fmt --check
-    cargo clippy --all-targets -- -D warnings
-    cargo test
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
-
-Add `--features image` to the last three to cover the VHDX path.
-
-### Developing against local `vhdkit` and `diskkit` checkouts
-
-To try unreleased changes of either, check them out beside this repository and patch the registry. Either pass the
-patch on the command line, run from this directory:
-
-    cargo test --features image --config "patch.crates-io.vhdkit.path='../../vhdkit'" --config "patch.crates-io.diskkit.path='../../diskkit'"
-
-or add this to the end of `Cargo.toml` for the length of the work:
-
-    [patch.crates-io]
-    vhdkit = { path = "../../vhdkit" }
-    diskkit = { path = "../../diskkit" }
-
-Do not commit it, nor the `Cargo.lock` change it causes (the two entries lose their registry source and checksum). A
-checkout whose version does not satisfy the requirement in `Cargo.toml` is not used; cargo warns that the patch was
-unused.
+    cargo test --features cli      # the program's tests
+    cargo test --features image    # and the VHDX path
 
 ## Commands
 
@@ -83,7 +58,7 @@ between them (and becomes `_` in a file name) rather than as one glyph. `cat` wr
 
 ### Locating the volume
 
-`--offset BYTES` is where the NTFS volume starts inside the image file (default 0). **ntfskit-cli does not read
+`--offset BYTES` is where the NTFS volume starts inside the image file (default 0). **The program does not read
 partition tables** in the default build: partition layouts are not sourced in this repository. For a whole-disk image
 find the partition start with a partition tool and pass it as `--offset`. `--length BYTES` (info only) limits the
 window; by default the window runs to the end of the file.
@@ -149,7 +124,7 @@ there (on Windows a read-only file is such a case: exit 3). The volume is only e
 
 Reads the volume from a GPT partition of a VHDX through [`vhdkit`](https://crates.io/crates/vhdkit) and
 [`diskkit`](https://crates.io/crates/diskkit) (optional dependencies, from crates.io). The chain follows
-`ntfskit-realimage/tests/real_volume.rs`: GPT header at LBA 1 with 512-byte logical blocks (4Kn disks are not handled),
+`tests/real_volume.rs`: GPT header at LBA 1 with 512-byte logical blocks (4Kn disks are not handled),
 the backup GPT in the last block if the primary does not parse or verify (one warning line on stderr) and LBA 0 holds a
 protective MBR,
 `--partition N` is the Nth *used* GPT entry counted from 1, `--partition largest` the largest. A used entry whose range
@@ -160,20 +135,19 @@ The protective MBR is required because a disk reformatted with a legacy MBR can 
 `docs/sources.md` records this from UEFI 2.10, 5.3.2 ("check LBA 0 for a protective MBR"). The check is `diskkit`'s MBR
 parser: the signature, records inside the disk and not overlapping, and one of type 0xEE. If LBA 0 cannot be read or
 fails that, the backup is not used. Cargo lists the two optional dependencies in `Cargo.lock` even when the feature is off.
-Without the feature, `--vhdx` and `--partition` are usage errors, and the default build links only `ntfskit`.
+Without the feature, `--vhdx` and `--partition` are usage errors, and a build without it has no dependencies.
 
 ## Status
 
 What exists: all five commands, `--json`, the caps, the sanitizer, the `image` feature. Tests run the built binary on
-small volume images built by hand in `tests/support` (derived from the layouts the root crate documents), including
+small volume images built by hand in `tests/cli_support` (derived from the layouts the crate documents), including
 hostile names, a directory loop, reparse points, a 1 TiB sparse file, a run list leaving the volume, a compressed
 stream that fails on its first read, and a 70-deep directory chain; unit tests cover the sanitizer, the JSON escaping
 and the FILETIME conversion.
 
 Honest limits:
 
-- It reads one NTFS volume image, read-only. The layouts come from secondary documents (the root crate's
-  `docs/sources.md`); one real volume (512-byte sectors) has agreed with them. Everything the tests show is that the CLI
+- It reads one NTFS volume image, read-only. The layouts come from secondary documents (`sources.md`); one real volume (512-byte sectors) has agreed with them. Everything the tests show is that the program
   follows the library on derived images, not that Windows agrees.
 - No partition-table parsing without the `image` feature. 4Kn sectors are untested.
 - `--vhdx` / `--partition` are tested on a small derived VHDX holding a GPT disk, not on a Windows-written one. The GPT

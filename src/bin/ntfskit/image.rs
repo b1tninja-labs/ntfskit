@@ -1,7 +1,7 @@
 //! Feature `image`: a GPT partition of a VHDX, through `vhdkit` and `diskkit`. Both are optional
 //! dependencies from crates.io; the default build does not use them.
 //!
-//! The chain follows `ntfskit-realimage/tests/real_volume.rs`: the VHDX is read by position
+//! The chain follows `tests/real_volume.rs`: the VHDX is read by position
 //! (`vhdkit`), the GPT header is at LBA 1 and the entry array at `PartitionEntryLBA`, both with
 //! 512-byte logical blocks (a 4Kn disk is not handled), and the chosen entry becomes a byte range
 //! of the virtual disk. If that primary copy does not parse or verify, the backup copy (header in

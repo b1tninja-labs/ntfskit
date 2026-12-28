@@ -57,7 +57,7 @@ impl PosFile {
     fn read_some(&self, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
         #[cfg(not(any(windows, unix)))]
         compile_error!(
-            "ntfskit-cli reads by position and supports only Windows (seek_read) and Unix (read_at) targets"
+            "ntfskit reads by position and supports only Windows (seek_read) and Unix (read_at) targets"
         );
         #[cfg(windows)]
         {

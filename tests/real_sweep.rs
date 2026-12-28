@@ -4,6 +4,7 @@
 //! file name, a path or a byte of file content. Streams are summarised by a 64-bit rolling hash that is
 //! compared inside one run and dropped. Run it with `--release` (the README has the command).
 
+#![cfg(all(windows, feature = "image"))]
 #![allow(clippy::too_many_lines, clippy::struct_excessive_bools)] // sweeps are long straight-line surveys
 
 use std::cmp::Ordering;
@@ -295,9 +296,11 @@ fn scan_with(
                 AttrType::AttributeList => info.has_list = true,
                 AttrType::ReparsePoint => info.reparse = true,
                 AttrType::FileName => {
-                    if let Form::Resident { value, .. } = a.form()
-                        && let Ok(f) = FileName::parse(value)
-                    {
+                    let name = match a.form() {
+                        Form::Resident { value, .. } => FileName::parse(value).ok(),
+                        Form::NonResident { .. } => None,
+                    };
+                    if let Some(f) = name {
                         info.names += 1;
                         if info
                             .fname
@@ -590,9 +593,7 @@ fn sweep_b_streams() {
                 bump("compressed stream");
             }
             // (c) sizes: the stream against the unnamed $DATA header of the base record and the $FILE_NAME.
-            if let Some(real) = info.data_real
-                && real != size
-            {
+            if info.data_real.is_some_and(|real| real != size) {
                 ev.add("SIZE stream != $DATA header real size".into(), i);
             }
             if let Some((_, fn_real, _, _)) = &info.fname {

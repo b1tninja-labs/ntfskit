@@ -27,28 +27,18 @@ jobs:
       # `rust-toolchain.toml` pins `stable` and overrides the default toolchain, so name 1.85 explicitly with `+1.85`.
       - run: cargo +1.85 --version
       - run: cargo +1.85 test
-      # The CLI declares rust-version 1.85 too; the published vhdkit and diskkit 0.1.0 declare 1.85 as well.
-      - run: cargo +1.85 test
-        working-directory: ntfskit-cli
+      # The program and the `image` dependencies (vhdkit, diskkit) must build on 1.85 too.
       - run: cargo +1.85 test --features image
-        working-directory: ntfskit-cli
-  # ntfskit-cli depends on `..` by path and takes `vhdkit` and `diskkit` (the `image` feature) from crates.io.
-  cli:
+  # The `ntfskit` program is built only with a feature.
+  features:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ntfskit-cli
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      - run: cargo doc --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
+      - run: cargo clippy --all-targets --features cli -- -D warnings
+      - run: cargo test --features cli
       - run: cargo clippy --all-targets --features image -- -D warnings
       - run: cargo test --features image
       - run: cargo doc --no-deps --features image
@@ -57,7 +47,7 @@ jobs:
   # A version bump on main releases itself: this tags it and starts release.yml, which waits for the `release` approval.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [check, msrv, cli]
+    needs: [check, msrv, features]
     runs-on: ubuntu-latest
     permissions:
       contents: write

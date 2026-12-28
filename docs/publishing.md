@@ -17,14 +17,14 @@ repository owner, the repository name, the workflow file name and, optionally, a
 
 | Crate | Path | Publish |
 |---|---|---|
-| `ntfskit` | repository root | **Yes**, published. No dependencies at all. |
-| `ntfskit-cli` | `ntfskit-cli/` | **Yes**, published. Depends on `ntfskit`, and optionally (`image`) on `vhdkit` and `diskkit`. |
+| `ntfskit` | repository root | **Yes.** No dependencies by default; features `cli` and `image` (`vhdkit`, `diskkit`). |
 | `ntfskit-allocprobe` | `ntfskit-allocprobe/` | **Never.** It contains the one `unsafe` (a counting global allocator) and stays `publish = false` permanently. |
-| `ntfskit-realimage` | `ntfskit-realimage/` | **Never.** An env-gated test harness with sibling path dependencies (`../../vhdkit`, `../../diskkit`). |
 
-Each of the three extra crates is its own workspace root (an empty `[workspace]` table), so the root crate's gates never
-build them and `cargo publish -p ntfskit` cannot pick them up. The root `Cargo.toml` uses an `include` allow-list, so
-none of their files (nor `.claude/` nor `.github/`) ship inside the `ntfskit` package.
+`ntfskit-cli` was a second published crate up to 0.1.2 and gets no further releases. The sections below about earlier
+releases name it, and the layout they describe, as they were then.
+
+The allocation probe is its own workspace root, so the root gates never build it. The root `Cargo.toml` uses an
+`include` allow-list, so none of its files (nor `.claude/` nor `.github/`) ship inside the `ntfskit` package.
 
 ## The first publish (done 2026-12-05)
 
@@ -69,11 +69,8 @@ local checkouts.
 
 - GitHub environment `release` in `b1tninja-labs/ntfskit`: exists (seen 2026-12-13), with a required reviewer and a
   deployment policy allowing `v*` tags.
-- crates.io Trusted Publisher entries: **unverified**; nothing in the repository or the public API shows whether they
-  exist. Each crate needs its own (`ntfskit` and `ntfskit-cli`): the crate's Settings, Trusted Publishing, Add, GitHub:
-  repository owner `b1tninja-labs`, repository `ntfskit`, workflow filename `release.yml`, environment `release`. The
-  owner checks or adds them.
-- Once Trusted Publishing works, the owner revokes the API token used for the first publish.
+- crates.io Trusted Publisher entry for `ntfskit`: repository owner `b1tninja-labs`, repository `ntfskit`, workflow
+  filename `release.yml`, environment `release`. 0.1.1 was published through it.
 
 ## The next release
 
@@ -81,23 +78,14 @@ local checkouts.
 the first time, the `release` environment was approved and both `ntfskit` and `ntfskit-cli` 0.1.1 are on crates.io
 through Trusted Publishing. Changes made after the tag are under "Unreleased" in `CHANGELOG.md`.
 
-`release.yml` and the `cli` job of `ci.yml` check out this repository only. The CLI takes `vhdkit` and `diskkit` from
-crates.io, at the versions in `ntfskit-cli/Cargo.lock`; a new release of either is picked up by changing that lock file
-(and the requirement, if it falls outside `^0.1.0`). The workflows have not yet run on GitHub runners.
-
-1. Bump `version` in `Cargo.toml` and in `ntfskit-cli/Cargo.toml`. The workflow publishes both, and publishing an
-   already published CLI version fails. If the library's new version is outside `^0.1.0`, also update the CLI's
-   `ntfskit` requirement. Update `CHANGELOG.md` and commit both lock files (`cargo publish` may refuse a dirty tree).
+1. Bump `version` in `Cargo.toml`, update `CHANGELOG.md` and commit the lock files.
 2. Commit and push `main`. When every `ci` job passes, its `release` job (`.github/scripts/start-release.sh`) sees a
    version that is not on crates.io, tags the commit `v<version>` and starts `release.yml` on the tag. Nobody tags by
    hand. It starts one run per tag; after a failed or rejected release, re-run that run.
-3. `release.yml` runs the same checks as `ci`, packages the library and lists the CLI's files, waits for the `release`
-   environment approval, takes a short-lived token from `rust-lang/crates-io-auth-action`, publishes `ntfskit`, waits,
-   and publishes the CLI. `verify` also runs the CLI's fmt, clippy and tests (default features and `--features image`).
-4. A partial publish can be re-run (re-run the failed jobs of that run): each publish step asks
-   the crates.io sparse index (`.github/scripts/crate-published.sh CRATE VERSION`, no credentials) whether that exact
-   version exists and skips itself if so, so a re-run publishes only what is missing. If the index cannot be read the
-   step fails rather than guessing.
+3. `release.yml` runs the checks, verifies the package, waits for the `release` environment approval, takes a
+   short-lived token from `rust-lang/crates-io-auth-action` and publishes `ntfskit`.
+4. The publish step asks the crates.io sparse index (`.github/scripts/crate-published.sh CRATE VERSION`, no credentials)
+   whether that exact version exists and skips itself if so. If the index cannot be read it fails rather than guessing.
 
 A published version cannot be deleted from crates.io, only yanked, so the approval and the package list are the safety.
 
@@ -105,13 +93,12 @@ A published version cannot be deleted from crates.io, only yanked, so the approv
 
 The workflow pins each action to a commit, copied from rdpkit's `release.yml` (which looked them up on 2026-12-05):
 `actions/checkout` v6, `dtolnay/rust-toolchain` (stable) and `rust-lang/crates-io-auth-action` v1.0.6. Not
-re-verified here. `ci.yml` still uses floating tags; pin them the same way when its actions are next changed. Its `cli`
-job builds and tests the CLI, with and without `image`.
+re-verified here. `ci.yml` still uses floating tags; pin them the same way when its actions are next changed. Its `features`
+job builds and tests with `cli` and `image`.
 
 ## The MSRV job
 
 `rust-toolchain.toml` pins `stable`, which overrides the toolchain that `dtolnay/rust-toolchain@1.85` installs as the
-default. The `msrv` job therefore names the toolchain explicitly (`cargo +1.85 ...`), for the root crate and for
-`ntfskit-cli` with and without `--features image`. Published `vhdkit` and `diskkit` 0.1.0 declare `rust-version` 1.85,
+default. The `msrv` job therefore names the toolchain explicitly (`cargo +1.85 ...`), with and without `--features image`. Published `vhdkit` and `diskkit` 0.1.0 declare `rust-version` 1.85,
 and the CLI tests passed on 1.85 locally with and without the feature (2026-12-19). `ci.yml` has not yet run on GitHub
 runners with this change.

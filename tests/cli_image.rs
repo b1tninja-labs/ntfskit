@@ -2,6 +2,7 @@
 //! `support::disk`). Derived, not real: the maintainer checks a real VHDX by hand.
 #![cfg(feature = "image")]
 
+#[path = "cli_support/mod.rs"]
 mod support;
 
 use support::disk::{

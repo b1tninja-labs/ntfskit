@@ -4,7 +4,7 @@
 //!
 //! The image must be one NTFS volume (a partition, not a whole disk); the second argument is the byte offset of
 //! the volume inside the file. The whole file is loaded into memory: this is an example, not a tool (see
-//! `ntfskit-cli` for one).
+//! the `ntfskit` program, feature `cli`, for one).
 
 use ntfskit::path::{UpCase, read_file};
 use ntfskit::volume::Volume;

@@ -4,7 +4,6 @@
 # actions: write, and GITHUB_REPOSITORY and GITHUB_SHA.
 set -euo pipefail
 version="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-cli_version="$(sed -n 's/^version *= *"\(.*\)"/\1/p' ntfskit-cli/Cargo.toml | head -n 1)"
 tag="v${version}"
 
 published() {
@@ -17,8 +16,8 @@ published() {
   esac
 }
 
-if published ntfskit "${version}" && published ntfskit-cli "${cli_version}"; then
-  echo "ntfskit ${version} and ntfskit-cli ${cli_version} are published; nothing to release"
+if published ntfskit "${version}"; then
+  echo "ntfskit ${version} is published; nothing to release"
   exit 0
 fi
 

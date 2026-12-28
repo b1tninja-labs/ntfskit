@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.2.0 (2026-12-28)
+
+- The command-line tool is part of this crate, behind the `cli` feature (`cargo install ntfskit --features cli`), with
+  VHDX support behind `image`. The separate `ntfskit-cli` crate ends at 0.1.2. The library is unchanged and still has no
+  dependencies by default.
+- The real-volume harness is now `tests/real_*.rs` behind `image`.
+
 ## 0.1.2 (2026-12-25)
 
 - A version bump pushed to `main` is tagged and released by the workflows.

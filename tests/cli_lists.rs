@@ -1,6 +1,7 @@
 //! `stat` through an `$ATTRIBUTE_LIST`, and `extract --streams`, on derived images (see
 //! `support`). Derived, not real.
 
+#[path = "cli_support/mod.rs"]
 mod support;
 
 use support::{Opts, TempDir, TempFile, build, run};

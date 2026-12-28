@@ -2,6 +2,7 @@
 //! and the exit codes. Derived, not real: a pass shows the CLI follows the library, not that
 //! Windows agrees with the layouts.
 
+#[path = "cli_support/mod.rs"]
 mod support;
 
 use support::{ADS, HELLO, NOTE, Opts, TempFile, big, build, run};

@@ -4,12 +4,8 @@ name: release
 # starts this workflow when main carries an unpublished version; a tag pushed by hand also starts it.
 # See docs/publishing.md for the one-time setup on crates.io and GitHub.
 #
-# `ntfskit` and then `ntfskit-cli` are published from here. Both are on crates.io at 0.1.0, so a release needs a version
-# bump in both Cargo.toml files (and in the CLI's `ntfskit` requirement when it no longer matches, and in its
-# Cargo.lock). `ntfskit-allocprobe` contains `unsafe` (a counting allocator) and stays `publish = false` permanently;
-# `ntfskit-realimage` is a test harness with sibling path dependencies and also never ships.
-#
-# `ntfskit-cli` takes `vhdkit` and `diskkit` from crates.io, so both jobs need only this repository.
+# It publishes `ntfskit` only; the command-line tool is a feature of it. `ntfskit-allocprobe` contains `unsafe` (a
+# counting allocator) and stays `publish = false` permanently.
 on:
   push:
     tags: ['v*']
@@ -34,19 +30,11 @@ jobs:
       - run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo fmt --check
-        working-directory: ntfskit-cli
-      - run: cargo clippy --all-targets -- -D warnings
-        working-directory: ntfskit-cli
-      - run: cargo test
-        working-directory: ntfskit-cli
+      - run: cargo clippy --all-targets --features cli -- -D warnings
+      - run: cargo test --features cli
       - run: cargo clippy --all-targets --features image -- -D warnings
-        working-directory: ntfskit-cli
       - run: cargo test --features image
-        working-directory: ntfskit-cli
-      - run: cargo package -p ntfskit
-      - name: The CLI package list (verification needs the new ntfskit on crates.io, so `cargo publish` does it)
-        run: cargo package --manifest-path ntfskit-cli/Cargo.toml --list
+      - run: cargo package -p ntfskit --all-features
   publish:
     needs: verify
     runs-on: ubuntu-latest
@@ -68,22 +56,8 @@ jobs:
             0) echo "ntfskit ${version} is already published; skipping" ;;
             1)
               cargo publish -p ntfskit
-              # The CLI resolves `ntfskit` from the index, so wait for it to appear.
-              sleep 60
               ;;
             *) echo "cannot tell whether ntfskit ${version} is published"; exit 1 ;;
-          esac
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-      - name: Publish ntfskit-cli unless this version is already on crates.io
-        run: |
-          version="$(sed -n 's/^version *= *"\(.*\)"/\1/p' ntfskit-cli/Cargo.toml | head -n 1)"
-          status=0
-          bash .github/scripts/crate-published.sh ntfskit-cli "${version}" || status=$?
-          case "${status}" in
-            0) echo "ntfskit-cli ${version} is already published; skipping" ;;
-            1) cargo publish --manifest-path ntfskit-cli/Cargo.toml ;;
-            *) echo "cannot tell whether ntfskit-cli ${version} is published"; exit 1 ;;
           esac
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

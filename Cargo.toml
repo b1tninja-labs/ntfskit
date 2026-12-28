@@ -1,22 +1,75 @@
 [package]
 name = "ntfskit"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Read-only, sans-I/O NTFS volume reader: files and directories out of a volume, built for reading registry hives from Windows images"
 license = "Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/b1tninja-labs/ntfskit"
-keywords = ["ntfs", "filesystem", "forensics", "no-std", "parser"]
-categories = ["filesystem", "parser-implementations", "no-std"]
-# Published on crates.io (0.1.0), as is `ntfskit-cli`; `ntfskit-allocprobe` and `ntfskit-realimage` are not published.
-# An allow-list, so nothing new ships by accident (the extra crates, `.github/`, `.claude/` and the agent
-# instructions `AGENTS.md` are not shipped).
+keywords = ["ntfs", "filesystem", "forensics", "no-std", "cli"]
+categories = ["filesystem", "parser-implementations", "no-std", "command-line-utilities"]
+# The library has no dependencies; the command-line tool and its image support are features. `ntfskit-allocprobe` (it needs
+# `unsafe`) is a workspace of its own and is not published. An allow-list, so nothing new ships by accident (`.github/`,
+# `.claude/` and the agent instructions `AGENTS.md` are not shipped).
 include = [
     "src/**", "tests/**", "examples/**", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "PLAN.md",
-    "ROADMAP.md", "docs/layout.md", "docs/msrv.md", "docs/sources.md", "docs/publishing.md",
+    "ROADMAP.md", "docs/layout.md", "docs/msrv.md", "docs/sources.md", "docs/publishing.md", "docs/cli.md",
     "clippy.toml", "rustfmt.toml", "rust-toolchain.toml",
 ]
+
+[features]
+default = []
+# The `ntfskit` program: info, ls, stat, cat and extract (`cargo install ntfskit --features cli`). It uses `std`.
+cli = []
+# `--vhdx FILE` and `--partition N` in the program, and the real-volume tests: a GPT partition of a VHDX.
+image = ["cli", "dep:vhdkit", "dep:diskkit"]
+
+[dependencies]
+vhdkit = { version = "0.1.0", optional = true }
+diskkit = { version = "0.1.0", optional = true }
+
+[[bin]]
+name = "ntfskit"
+path = "src/bin/ntfskit/main.rs"
+required-features = ["cli"]
+doc = false
+
+[[test]]
+name = "cli"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_extended"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_image"
+required-features = ["image"]
+
+[[test]]
+name = "cli_lists"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_rereview"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_review"
+required-features = ["cli"]
+
+[[test]]
+name = "real_volume"
+required-features = ["image"]
+
+[[test]]
+name = "real_sweep"
+required-features = ["image"]
+
+[[test]]
+name = "real_fullread"
+required-features = ["image"]
 
 [lints.rust]
 unsafe_code = "forbid"

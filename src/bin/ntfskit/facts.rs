@@ -271,7 +271,7 @@ pub fn gather<S: ByteSource>(
 }
 
 #[cfg(test)]
-#[path = "../tests/support/mod.rs"]
+#[path = "../../../tests/cli_support/mod.rs"]
 mod support;
 
 #[cfg(test)]

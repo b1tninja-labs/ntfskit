@@ -863,13 +863,25 @@ fn core_has_no_io_and_no_unsafe() {
     .unwrap();
     assert!(lib.contains("#![no_std]"));
 
-    // No dependency of any kind: the manifest has no dependency table with an entry, and the
-    // lock file lists the crate alone.
+    // A default build links nothing: the only dependencies are the two optional ones behind `image`, and
+    // the lock file holds no package beyond those.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    assert_eq!(dependency_entries(&manifest), Vec::<String>::new());
+    assert_eq!(unwanted_dependencies(&manifest), Vec::<String>::new());
+    assert!(manifest.lines().any(|l| l.trim() == "default = []"));
     let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
-    assert_eq!(lock_packages(&lock), ["ntfskit"]);
+    assert_eq!(lock_packages(&lock), ["diskkit", "ntfskit", "vhdkit"]);
+}
+
+/// The dependency entries that are not one of the optional crates of the `image` feature.
+fn unwanted_dependencies(manifest: &str) -> Vec<String> {
+    dependency_entries(manifest)
+        .into_iter()
+        .filter(|e| {
+            let allowed = e.starts_with("vhdkit = ") || e.starts_with("diskkit = ");
+            !(allowed && e.contains("optional = true"))
+        })
+        .collect()
 }
 
 /// The lines of every dependency table in a manifest (`[dependencies]`, `[dev-dependencies]`,
@@ -928,6 +940,14 @@ fn the_dependency_check_sees_a_dependency() {
             !dependency_entries(&format!("{plain}{bad}")).is_empty(),
             "{bad}"
         );
+    }
+    let optional = "[dependencies]\nvhdkit = { version = \"0.1\", optional = true }\n";
+    assert_eq!(unwanted_dependencies(optional), Vec::<String>::new());
+    for bad in [
+        "[dependencies]\nvhdkit = \"0.1\"\n",
+        "[dependencies]\nserde = { version = \"1\", optional = true }\n",
+    ] {
+        assert_eq!(unwanted_dependencies(bad).len(), 1, "{bad}");
     }
     // An empty table, a comment and a later unrelated table are fine.
     assert_eq!(

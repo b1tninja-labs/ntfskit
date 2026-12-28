@@ -1,6 +1,7 @@
 //! `stat`, `--json`, `extract` and the hostile-input behaviour, on derived images (see `support`).
 //! Derived, not real: a pass shows the CLI follows the library and the documents, not Windows.
 
+#[path = "cli_support/mod.rs"]
 mod support;
 
 use support::{HELLO, NOTE, Opts, TIMES, TempDir, TempFile, big, build, run};
