@@ -88,12 +88,13 @@ crates.io, at the versions in `ntfskit-cli/Cargo.lock`; a new release of either 
 1. Bump `version` in `Cargo.toml` and in `ntfskit-cli/Cargo.toml`. The workflow publishes both, and publishing an
    already published CLI version fails. If the library's new version is outside `^0.1.0`, also update the CLI's
    `ntfskit` requirement. Update `CHANGELOG.md` and commit both lock files (`cargo publish` may refuse a dirty tree).
-2. Commit, tag `v<version>` (the workflow compares it with the root `Cargo.toml` only) and push the tag. The owner does
-   this, never an agent.
+2. Commit and push `main`. When every `ci` job passes, its `release` job (`.github/scripts/start-release.sh`) sees a
+   version that is not on crates.io, tags the commit `v<version>` and starts `release.yml` on the tag. Nobody tags by
+   hand. It starts one run per tag; after a failed or rejected release, re-run that run.
 3. `release.yml` runs the same checks as `ci`, packages the library and lists the CLI's files, waits for the `release`
    environment approval, takes a short-lived token from `rust-lang/crates-io-auth-action`, publishes `ntfskit`, waits,
    and publishes the CLI. `verify` also runs the CLI's fmt, clippy and tests (default features and `--features image`).
-4. A partial publish can be re-run (re-run the failed jobs, or the workflow, from the same tag): each publish step asks
+4. A partial publish can be re-run (re-run the failed jobs of that run): each publish step asks
    the crates.io sparse index (`.github/scripts/crate-published.sh CRATE VERSION`, no credentials) whether that exact
    version exists and skips itself if so, so a re-run publishes only what is missing. If the index cannot be read the
    step fails rather than guessing.

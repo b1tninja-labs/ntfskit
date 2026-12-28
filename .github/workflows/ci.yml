@@ -54,3 +54,16 @@ jobs:
       - run: cargo doc --no-deps --features image
         env:
           RUSTDOCFLAGS: -D warnings
+  # A version bump on main releases itself: this tags it and starts release.yml, which waits for the `release` approval.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [check, msrv, cli]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - run: bash .github/scripts/start-release.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

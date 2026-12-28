@@ -1,6 +1,7 @@
 name: release
 # Publishes to crates.io with Trusted Publishing (OIDC): no API token is stored in this repository.
-# It runs only when a version tag is pushed, and only after the same checks as `ci` pass.
+# It runs on a version tag only, and only after the checks below pass. The `release` job of `ci` creates the tag and
+# starts this workflow when main carries an unpublished version; a tag pushed by hand also starts it.
 # See docs/publishing.md for the one-time setup on crates.io and GitHub.
 #
 # `ntfskit` and then `ntfskit-cli` are published from here. Both are on crates.io at 0.1.0, so a release needs a version
@@ -12,6 +13,7 @@ name: release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

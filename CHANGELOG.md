@@ -4,8 +4,7 @@
 
 ## 0.1.2 (2026-12-25)
 
-Not yet published; the tag and the release approval are the owner's.
-
+- A version bump pushed to `main` is tagged and released by the workflows.
 - `ntfskit-cli`: `extract` now exits 2 when it skips a stale file reference, a record not in use or a stream name that is
   not UTF-16 (reparse points and directory loops still exit 0). `stat` lists a DOS name unless a non-DOS name has the
   same parent.
