@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The `image` feature now uses `diskkit` 0.2.0; what the tool accepts is unchanged.
+- Tests for a `ByteSource` that returns errors or is shorter than it says (`tests/source_faults.rs`); no library change.
+
 ## 0.2.0 (2026-12-28)
 
 - The command-line tool is part of this crate, behind the `cli` feature (`cargo install ntfskit --features cli`), with
