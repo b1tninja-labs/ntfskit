@@ -27,7 +27,7 @@ image = ["cli", "dep:vhdkit", "dep:diskkit"]
 
 [dependencies]
 vhdkit = { version = "0.1.0", optional = true }
-diskkit = { version = "0.1.0", optional = true }
+diskkit = { version = "0.2.0", optional = true }
 
 [[bin]]
 name = "ntfskit"

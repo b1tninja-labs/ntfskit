@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "diskkit"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95cb9ad14738271c45210daf32de0d6e151f1f7b4901db34b72de7d25fc167c1"
+checksum = "3f44ddc9880bbdc4cc70d0c5be5fadc3ad00d254d923280d92b79a51b14a9142"
 
 [[package]]
 name = "ntfskit"

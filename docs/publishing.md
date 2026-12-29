@@ -45,8 +45,8 @@ Dependencies, as published in 0.1.0:
   version = "0.1.0", optional = true }`. Cargo drops `path` on publish and uses `version`.
 
 Since then the repository has dropped the two sibling paths: `vhdkit` and `diskkit` are plain registry requirements
-(`version = "0.1.0"`), and only `ntfskit` is still a path dependency. `ntfskit-cli/README.md` says how to build against
-local checkouts.
+(`vhdkit` `version = "0.1.0"`, `diskkit` `version = "0.2.0"`), and only `ntfskit` is still a path dependency.
+`ntfskit-cli/README.md` says how to build against local checkouts.
 
 ## What was checked before publishing (2026-12-05)
 
