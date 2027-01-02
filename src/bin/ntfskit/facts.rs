@@ -29,9 +29,9 @@ pub struct NameInfo {
 pub struct StreamInfo {
     /// The name (empty for the unnamed stream), with U+FFFD for an unpaired surrogate.
     pub name: String,
-    /// Whether `name` is exactly the name on the volume. The library looks streams up by `&str`,
-    /// so a name that is not valid UTF-16 cannot be opened.
-    pub exact_name: bool,
+    /// The name's UTF-16 code units as stored: what the stream is opened by, so that a name that
+    /// is not valid UTF-16 (`name` is then not it) can be opened too.
+    pub units: Vec<u16>,
     pub resident: bool,
     pub allocated: Option<u64>,
     pub compressed: bool,
@@ -80,7 +80,7 @@ impl Facts {
                 };
                 self.streams.push(StreamInfo {
                     name: attribute.name().to_string_lossy(),
-                    exact_name: String::from_utf16(&units).is_ok(),
+                    units,
                     resident,
                     allocated,
                     compressed: attribute.flags().compressed(),

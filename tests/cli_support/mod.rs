@@ -94,6 +94,8 @@ pub struct Opts {
     pub fan: bool,
     /// Add directories `stale` and `free` and the files `DOSONL~1.TXT` and `LONE~1.TXT`.
     pub gaps: bool,
+    /// Add `sur` (120): a file whose streams have names that print alike.
+    pub surrogates: bool,
 }
 
 /// The raw timestamps of `\hello.txt`'s `$STANDARD_INFORMATION`: created at the Unix epoch,
@@ -486,6 +488,10 @@ pub fn build(opts: Opts) -> Vec<u8> {
     if opts.gaps {
         gap_fixtures(&mut root_entries, &mut recs);
     }
+    if opts.surrogates {
+        root_entries.push(entry(root, "sur", 120, 1));
+        surrogate_fixture(&mut recs);
+    }
     if opts.ads {
         root_entries.push(entry(root, "s", 11, 1));
         ads_fixtures(&mut recs);
@@ -771,6 +777,25 @@ fn ads_fixtures(recs: &mut Vec<(u64, Vec<u8>)>) {
             ],
             0x0001 | 0x0002,
         ),
+    ));
+}
+
+/// `sur` (120): three streams that all print as `u` U+FFFD: `u` D800, `u` DC00 and the valid name
+/// `u` U+FFFD itself.
+fn surrogate_fixture(recs: &mut Vec<(u64, Vec<u8>)>) {
+    let lone = |unit: u16, body: &[u8]| {
+        let mut a = resident(0x80, "uu", body);
+        put16(&mut a, 26, unit);
+        a
+    };
+    recs.push((
+        120,
+        file(&[
+            resident(0x80, "", b"main"),
+            lone(0xD800, b"high"),
+            lone(0xDC00, b"low!"),
+            resident(0x80, "u\u{fffd}", b"real"),
+        ]),
     ));
 }
 

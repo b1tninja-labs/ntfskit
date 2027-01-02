@@ -64,7 +64,8 @@ pub struct Parsed {
     pub json: bool,
     pub force: bool,
     pub streams: bool,
-    pub stream: String,
+    /// The `--stream` name as UTF-16 units; empty names the unnamed stream.
+    pub stream: Vec<u16>,
     pub max: u64,
     pub max_total: u64,
     pub max_files: u64,
@@ -86,6 +87,20 @@ fn number(option: &str, value: &str) -> Result<u64, Failure> {
 fn text(arg: &OsString) -> Result<&str, Failure> {
     arg.to_str()
         .ok_or_else(|| Failure::usage("arguments other than file paths must be UTF-8"))
+}
+
+/// A stream name as UTF-16 units. A Windows command line is UTF-16, so there it may hold an
+/// unpaired surrogate, as a name on the volume may; elsewhere it must be UTF-8.
+#[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)] // the other hosts' version can fail
+fn units(arg: &OsString) -> Result<Vec<u16>, Failure> {
+    use std::os::windows::ffi::OsStrExt as _;
+    Ok(arg.encode_wide().collect())
+}
+
+#[cfg(not(windows))]
+fn units(arg: &OsString) -> Result<Vec<u16>, Failure> {
+    text(arg).map(|s| s.encode_utf16().collect())
 }
 
 const FLAGS: [&str; 3] = ["--json", "--force", "--streams"];
@@ -126,7 +141,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, Failure> {
         json: false,
         force: false,
         streams: false,
-        stream: String::new(),
+        stream: Vec::new(),
         max: DEFAULT_MAX,
         max_total: DEFAULT_MAX_TOTAL,
         max_files: DEFAULT_MAX_FILES,
@@ -186,6 +201,10 @@ pub fn parse(args: &[OsString]) -> Result<Request, Failure> {
             parsed.selector.vhdx = Some(PathBuf::from(value_arg));
             continue;
         }
+        if name == "--stream" {
+            parsed.stream = units(&value_arg)?;
+            continue;
+        }
         let value = text(&value_arg)?;
         match name {
             "--offset" => parsed.selector.offset = number(name, value)?,
@@ -193,7 +212,8 @@ pub fn parse(args: &[OsString]) -> Result<Request, Failure> {
             "--max" => parsed.max = number(name, value)?,
             "--max-total" => parsed.max_total = number(name, value)?,
             "--max-files" => parsed.max_files = number(name, value)?,
-            "--partition" => {
+            // `--partition`, the only option left.
+            _ => {
                 parsed.selector.partition = Some(if value == "largest" {
                     PartSel::Largest
                 } else {
@@ -207,7 +227,6 @@ pub fn parse(args: &[OsString]) -> Result<Request, Failure> {
                     }
                 });
             }
-            _ => value.clone_into(&mut parsed.stream),
         }
     }
     let uses_vhdx = parsed.selector.vhdx.is_some();

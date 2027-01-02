@@ -305,11 +305,8 @@ fn stream_size<S: ByteSource>(
     index: u64,
     stream: &StreamInfo,
 ) -> Result<u64, Error> {
-    if !stream.exact_name {
-        return Err(Error::Unsupported("stream name is not valid UTF-16"));
-    }
     volume
-        .stream_of(index, AttrType::Data, &stream.name)?
+        .stream_of_units(index, AttrType::Data, &stream.units)?
         .map(|s| s.size())
         .ok_or(Error::Corrupt("stream vanished"))
 }
@@ -518,19 +515,20 @@ pub fn stat<S: ByteSource>(volume: &Volume<S>, path_text: &str, json: bool) -> R
 pub fn cat<S: ByteSource>(
     volume: &Volume<S>,
     path_text: &str,
-    stream_name: &str,
+    stream_name: &[u16],
     max: u64,
 ) -> Result<(), Failure> {
     let upcase = load_upcase(volume);
     let resolved = resolve_or_fail(volume, &upcase, path_text)?;
     let stream = volume
-        .stream_of(resolved.index, AttrType::Data, stream_name)?
+        .stream_of_units(resolved.index, AttrType::Data, stream_name)?
         .ok_or_else(|| {
             if stream_name.is_empty() {
                 Failure::bad(format!("{path_text} has no data stream"))
             } else {
                 Failure::bad(format!(
-                    "{path_text} has no data stream named {stream_name}"
+                    "{path_text} has no data stream named {}",
+                    String::from_utf16_lossy(stream_name)
                 ))
             }
         })?;

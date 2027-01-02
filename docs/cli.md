@@ -38,17 +38,23 @@ promised stable. Up to 0.1.2 it was a separate crate, `ntfskit-cli`, which gets 
   1 MiB); a record that is not in use, does not point back to this file or has a stale sequence number is refused with
   exit 2.
 - `cat`: the unnamed (or `--stream NAME`) `$DATA` bytes to stdout, in 1 MiB chunks. Refuses a stream over `--max`
-  (default 64 MiB) with exit 2 before writing anything.
+  (default 64 MiB) with exit 2 before writing anything. `NAME` is matched unit for unit, case-sensitively. On Windows it
+  may hold an unpaired surrogate (the command line is UTF-16), given as a separate argument, not as `--stream=NAME`; on
+  other hosts it must be UTF-8, and `extract --streams` is how such a stream is read. No output prints the surrogate's
+  code unit (see below), so the caller has to know it.
 - `extract`: copies a file or a directory tree into `<outdir>` (created if missing). `\docs` lands in `outdir/docs/`;
   the root `\` lands in `outdir/` itself. Only the unnamed data stream is
   copied unless `--streams` is given; each named stream then goes to `<name>~<stream>` (`~<stream>` for the root),
-  sanitized like any name and counted against the same caps.
+  sanitized like any name and counted against the same caps. A stream whose name is not valid UTF-16 is copied too:
+  in the file name each unpaired surrogate is U+FFFD, and names that then print alike get `~1`, `~2` in the order the
+  streams are stored.
 
 Paths use `\` or `/`; the root is `\`. Case folds with the volume's `$UpCase`; if it cannot be loaded the tool says so on
 stderr and folds ASCII only.
 
 `--json` (info, ls, stat, extract) prints one JSON document on one line, keys in a fixed order, strings escaped per
-RFC 8259; an unpaired UTF-16 surrogate in a name prints as U+FFFD. Errors are never JSON: they are one line on stderr.
+RFC 8259; an unpaired UTF-16 surrogate in a name prints as U+FFFD, as it does in text output, so two stream names that
+differ only there are listed alike. Errors are never JSON: they are one line on stderr.
 
 Names come from the image, so they are never written raw: in text output and on stderr, control characters (C0, DEL,
 C1), bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and invisible characters
@@ -82,8 +88,8 @@ Reparse points are never followed, whether the `$REPARSE_POINT` is in the file's
 ancestor are skipped and reported; these alone leave the exit code 0.
 
 A **bad entry** does not stop the run: an unreadable record, a torn or corrupt file or directory, an encrypted or
-unsupported stream, a file over `--max`, a directory nested too deep, a stale file reference, a record not in use, a
-stream name that is not UTF-16. It is reported as skipped, the rest is extracted,
+unsupported stream, a file over `--max`, a directory nested too deep, a stale file reference, a record not in use. It
+is reported as skipped, the rest is extracted,
 and the exit code is 2. If the path named on the command line is itself the bad file, that is the one-line error. The
 report keeps the first 10,000 skips (paths cut to 1,024 bytes) and counts the rest: a last line on stderr, or
 `skipped_omitted` in JSON.
@@ -154,9 +160,7 @@ Honest limits:
   header and entry-array CRCs are checked; a damaged primary GPT is read from the backup (with a warning), and exit 2
   means neither copy passed, or the backup was ruled out by LBA 0. The backup is looked for only in the disk's last
   block, and a good primary GPT is used whatever LBA 0 holds.
-- A stream whose name is not valid UTF-16 cannot be opened (`stat` shows it as unreadable, `extract --streams` skips it and
-  exits 2).
-  `extract` copies no timestamps, no ACLs, no extended attributes. EFS-encrypted and WOF-compressed files are refused,
+- `extract` copies no timestamps, no ACLs, no extended attributes. EFS-encrypted and WOF-compressed files are refused,
   as in the library.
 - 8.3 aliases are recognized where the host reports a file's long name (Windows). A Linux mount of a file system with
   short names (vfat) does not, so an alias there is not recognized. The end-to-end test of the alias case runs only when
