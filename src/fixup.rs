@@ -4,7 +4,8 @@
 //! `fixup.html`): at the offset the record header gives sits a 2-byte update sequence number
 //! followed by one 2-byte original value per protected block. When the record was written the last
 //! 2 bytes of every block were replaced by the number; a reader checks each tail equals the number
-//! and puts the original values back. Nothing here has been checked against a real volume.
+//! and puts the original values back. One real volume (512-byte sectors) agreed with the 512-byte
+//! stride and the count (`docs/sources.md`, "Real-volume check"); 4Kn sectors are unverified.
 //!
 //! Rules this module enforces (the sources are silent or in conflict where marked **choice**):
 //!

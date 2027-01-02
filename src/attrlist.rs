@@ -3,7 +3,8 @@
 //! Layout (secondary, `docs/sources.md` "`$ATTRIBUTE_LIST`"; FLATCAP `attribute_list.html`,
 //! LIBFSNTFS 6.3), entries 8-byte aligned: 0 type (4), 4 record length (2), 6 name length in
 //! characters (1), 7 name offset (1), 8 starting VCN (8), 16 base file reference (8), 24 attribute
-//! id (2), 26 name (UTF-16LE). Nothing here has been checked against a real volume.
+//! id (2), 26 name (UTF-16LE). Lists on one real volume read with this layout (`docs/sources.md`,
+//! "Real-volume check").
 //!
 //! [`walk`] iterates the entries of a list value (the bytes of the resident value, or the content
 //! of the non-resident stream). Rules, all bounds checks on top of the layout:

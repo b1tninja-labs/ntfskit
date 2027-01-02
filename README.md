@@ -131,7 +131,8 @@ All four must pass:
     cargo test
     cargo doc --no-deps
 
-CI also runs clippy, the tests and the docs with `--features cli` and `--features image`.
+CI also runs clippy and the tests with `--features cli` and `--features image` (the latter on Windows too) and builds the
+docs with `--features image`.
 
 ### Real-volume tests
 

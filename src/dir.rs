@@ -2,7 +2,8 @@
 //! case-sensitive part of `ntfs.index.lookup`).
 //!
 //! Built on [`crate::index`] (the parsers), [`crate::fixup`] and [`crate::volume`]. Layout facts
-//! come from `docs/sources.md`, "Index structures"; none has been checked against a real volume.
+//! come from `docs/sources.md`, "Index structures"; one real volume (512-byte sectors) agreed with
+//! what it touched ("Real-volume check").
 //!
 //! # What is built
 //!
@@ -16,15 +17,13 @@
 //!   with a caller-supplied comparator).
 //! - [`Directory`] and [`list`]: the same on a [`Volume`], found from a directory's record number.
 //!
-//! # Not built: row `ntfs.index.lookup` stays open
+//! # Not here: case folding and path resolution
 //!
-//! The directory index is sorted by the file-name collation, which folds case with `$UpCase`. That
-//! file's layout is **not recorded** in `docs/sources.md`, so nothing here folds case and no
-//! `$UpCase` table is guessed. [`DirIndex::lookup_with`] takes the comparison as a parameter so
-//! that a case-folding comparator can be plugged in by whoever has read `$UpCase`. Path resolution
-//! (`ntfs.path.resolve`) is not here either: it needs the root directory's record number, which is
-//! not a sourced fact yet. DOS-only names are **not** suppressed in listings; every entry of the
-//! index is yielded.
+//! The directory index is sorted by the file-name collation, which folds case with `$UpCase`.
+//! Nothing here folds case: [`DirIndex::lookup_with`] takes the comparison as a parameter, and
+//! [`crate::path`] supplies the `$UpCase` comparator, the case-insensitive lookup and path
+//! resolution. DOS-only names are **not** suppressed in listings; every entry of the index is
+//! yielded.
 //!
 //! # Order
 //!
@@ -36,11 +35,13 @@
 //!
 //! # Choices where the sources are silent
 //!
-//! - **The VCN unit is unverified.** `docs/sources.md` records only that an entry stores a
+//! - **The VCN unit is only partly verified.** `docs/sources.md` records only that an entry stores a
 //!   "sub-node VCN" and a record stores its "VCN"; it does not say what a VCN counts. The widely
 //!   described rule (ntfs-3g and others, not a source recorded here) is: the unit is the cluster
 //!   when the index record size is at least the cluster size, and a fixed 512 bytes otherwise.
-//!   **That rule is unverified: no recorded source says it.** [`Directory`] applies it with the
+//!   **No recorded source says that rule.** One real volume confirmed the
+//!   cluster case (4,096-byte records and clusters); the small-record case is unverified.
+//!   [`Directory`] applies it with the
 //!   512-byte value ([`fixup::DEFAULT_BLOCK_SIZE`]), not the volume's bytes per sector (on a 4Kn
 //!   volume the two differ, and nothing recorded says the sector size is the unit);
 //!   [`vcn_unit`] takes the small-record unit as a parameter, and [`DirIndex::new`] takes the unit

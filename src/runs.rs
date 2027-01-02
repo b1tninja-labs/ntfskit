@@ -8,7 +8,8 @@
 //! with no clusters on disk. A header of `0x00` ends the list. FLATCAP's worked example is
 //! `21 18 34 56 00`: 0x18 clusters at LCN 0x5634.
 //!
-//! Both sources are secondary and neither was checked against a real volume. They are silent on
+//! Both sources are secondary; one real volume's streams read through this decoder
+//! (`docs/sources.md`, "Real-volume check"). The sources are silent on
 //! the points below, so this module decides them and the tests pin the decisions:
 //!
 //! * A slice that ends at a run boundary without a `0x00` header is **accepted**: the attribute

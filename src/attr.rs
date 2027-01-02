@@ -3,9 +3,9 @@
 //! `ntfs.attr.resident`, `ntfs.attr.nonresident`, `ntfs.attr.flags`).
 //!
 //! Every layout is from the secondary documents in `docs/sources.md` ("Attribute header" and
-//! "Attribute type codes": LIBFSNTFS 5.5.1 to 5.5.3 and 6.1, FLATCAP `attribute_header.html`); none
-//! has been checked against a real volume. All offsets inside an attribute are relative to the
-//! attribute's own start.
+//! "Attribute type codes": LIBFSNTFS 5.5.1 to 5.5.3 and 6.1, FLATCAP `attribute_header.html`); one
+//! real volume agreed with what it touched (`docs/sources.md`, "Real-volume check"). All offsets
+//! inside an attribute are relative to the attribute's own start.
 //!
 //! [`walk`] runs over the attributes region of a record that has already been fixed up (the bytes
 //! from the first-attribute offset to the bytes-in-use limit). The framing of the walk (type,
@@ -576,7 +576,8 @@ pub struct StandardInformationExt {
 }
 
 /// `$STANDARD_INFORMATION`, from the layout under "Build notes" in `docs/sources.md` (FLATCAP only;
-/// unverified against a real volume). Timestamps and flags are raw: converting a time is the caller's.
+/// one real volume showed 48-byte and 72-byte values). Timestamps and flags are raw: converting
+/// a time is the caller's.
 ///
 /// A value of at least 48 bytes is accepted; the extension is present only when the value holds the
 /// whole 72-byte long form (a length between the two is read as the base form, a choice).

@@ -2,8 +2,8 @@
 //! `ntfs.index.entry`).
 //!
 //! Layout from `docs/sources.md`, "Index structures" (LIBFSNTFS 8.2 to 8.4, FLATCAP `index_root`,
-//! `index_record`, `index_entry`, `node_header`). **No normative specification exists and no real
-//! volume has confirmed any of it.**
+//! `index_record`, `index_entry`, `node_header`). **No normative specification exists.** One real
+//! volume (512-byte sectors) agreed with what it touched (`docs/sources.md`, "Real-volume check").
 //!
 //! Everything here works on slices that are **already fixed-up**: this module never applies the
 //! update sequence array. [`IndexRecordHeader`] reports the raw update sequence offset and count so
@@ -20,8 +20,9 @@
 //! # Offsets
 //!
 //! Offsets in a node header (first entry, total size, allocated size) are taken as relative to the
-//! start of the node header (LIBFSNTFS). `docs/sources.md` does **not** state the base, so this is
-//! the one reading this module implements, not a confirmed fact. In a root the node header starts
+//! start of the node header (LIBFSNTFS). The layout notes in `docs/sources.md` ("Index
+//! structures") do not state the base; the root directory of one real volume showed this one
+//! ("Real-volume check"). In a root the node header starts
 //! at byte 16 of the value; in an `INDX` record at byte 24.
 //!
 //! # Hostile input
