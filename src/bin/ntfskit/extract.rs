@@ -5,7 +5,9 @@
 //! directory, so nothing can leave the output directory by construction. Reparse points are
 //! never followed. With `--streams`, each named `$DATA` stream is a file `<name>~<stream>`,
 //! sanitized like any name, under the same caps; the files of a directory claim their names
-//! before its stream files do. Each file is written to a temporary name in its destination directory and
+//! before its stream files do. A stream is opened by its stored UTF-16 units; in the host name
+//! (and in messages) an unpaired surrogate is U+FFFD, as in every other name, and names that
+//! then collide get `~N`. Each file is written to a temporary name in its destination directory and
 //! renamed when complete, so a failed copy leaves no partial file. Caps bound the depth, the
 //! number of entries, the bytes of each file and the bytes in all; the data moves in 1 MiB
 //! chunks.
@@ -13,8 +15,8 @@
 //! A bad entry (unreadable, torn, encrypted, unsupported, over the per-file cap, nested too
 //! deep) is recorded as a skip and the walk goes on; the run then ends with exit code 2. The
 //! caps on the whole run (bytes, files, entries visited), a failure of the output side and an
-//! I/O error of the image stop at once. A stale file reference, a record not in use and a stream
-//! name that is not UTF-16 are bad entries too: something listed was not copied. Policy skips
+//! I/O error of the image stop at once. A stale file reference and a record not in use are bad
+//! entries too: something listed was not copied. Policy skips
 //! (reparse points, directory loops) do not change the exit code.
 
 use std::collections::{HashMap, HashSet};
@@ -438,12 +440,12 @@ impl<S: ByteSource> Run<'_, S> {
         Ok(())
     }
 
-    /// Copy the `$DATA` stream `stream_name` of record `index` to `target`. A file without an
+    /// Copy the `$DATA` stream named by the UTF-16 units `stream_name` of record `index` to `target`. A file without an
     /// unnamed stream is written empty.
     fn write_file(
         &mut self,
         index: u64,
-        stream_name: &str,
+        stream_name: &[u16],
         target: &Path,
         shown: &str,
     ) -> Result<(), Fault> {
@@ -468,7 +470,9 @@ impl<S: ByteSource> Run<'_, S> {
             Err(e) => return Err(io_failure("cannot stat", target, &e).into()),
         }
         self.check_count()?;
-        let stream = self.volume.stream_of(index, AttrType::Data, stream_name)?;
+        let stream = self
+            .volume
+            .stream_of_units(index, AttrType::Data, stream_name)?;
         if stream.is_none() && !stream_name.is_empty() {
             return Err(Error::Corrupt("stream vanished").into());
         }
@@ -559,14 +563,10 @@ impl<S: ByteSource> Run<'_, S> {
         };
         for stream in facts.streams.iter().filter(|s| !s.name.is_empty()) {
             let shown = format!("{}:{}", owner.shown(), stream.name);
-            if !stream.exact_name {
-                self.report.error(&shown, "stream name is not valid UTF-16");
-                continue;
-            }
             let wanted = format!("{}~{}", owner.base, stream.name);
             let name = used.claim(&wanted, |n| is_alias(dest, n));
             let target = join_checked(dest, &name)?;
-            let result = self.write_file(owner.index, &stream.name, &target, &shown);
+            let result = self.write_file(owner.index, &stream.units, &target, &shown);
             if result.is_ok() {
                 self.streams += 1;
             }
@@ -681,7 +681,7 @@ impl<S: ByteSource> Run<'_, S> {
             stack.pop();
             result
         } else {
-            self.write_file(index, "", &target, &child_shown)
+            self.write_file(index, &[], &target, &child_shown)
         };
         self.settle(result, &child_shown)
     }
@@ -765,7 +765,7 @@ pub fn extract<S: ByteSource>(
                 run.walk(resolved.index, &target, &shown, &mut Vec::new(), Vec::new())
                     .map_err(|f| f.into_failure(&shown))?;
             } else {
-                run.write_file(resolved.index, "", &target, &shown)
+                run.write_file(resolved.index, &[], &target, &shown)
                     .map_err(|f| f.into_failure(&shown))?;
             }
             if limits.streams {
