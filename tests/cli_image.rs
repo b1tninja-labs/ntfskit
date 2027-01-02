@@ -6,7 +6,8 @@
 mod support;
 
 use support::disk::{
-    Part, add_backup_gpt, gpt_disk, set_backup_alternate_lba, set_entry_lbas, set_mbr_type, vhdx,
+    Part, add_backup_gpt, add_backup_gpt_sized, gpt_disk, gpt_disk_sized, set_backup_alternate_lba,
+    set_entry_lbas, set_mbr_type, vhdx, vhdx_sized,
 };
 use support::{HELLO, Opts, Run, TempFile, big, build, run};
 
@@ -363,4 +364,172 @@ fn a_backup_that_does_not_point_at_the_primary_is_refused() {
         r.stderr
     );
     assert_eq!(r.stderr.lines().count(), 1, "{}", r.stderr);
+}
+
+/// A 4Kn disk: every LBA counts 4,096-byte blocks. The NTFS volumes inside keep their 512-byte
+/// sectors: nothing here is about NTFS on 4,096-byte sectors.
+const K: usize = 4096;
+/// The partitions of [`gpt_bytes`] at the same byte offsets, in 4,096-byte blocks.
+const LARGE_LBA_4K: u64 = LARGE_LBA / 8;
+const SMALL_LBA_4K: u64 = SMALL_LBA / 8;
+/// The last block of the 4 MiB disk, and where the backup entry array usually sits: the 4 blocks
+/// before it.
+const LAST_LBA_4K: u64 = 1023;
+const BACKUP_ARRAY_LBA_4K: u64 = LAST_LBA_4K - 4;
+
+fn gpt_bytes_4k() -> Vec<u8> {
+    let dirty = build(Opts {
+        dirty: true,
+        ..Opts::default()
+    });
+    let parts = [
+        Part {
+            slot: 0,
+            first_lba: 8,
+            sectors: 16,
+            content: vec![0x41; 16 * K],
+        },
+        Part {
+            slot: 2,
+            first_lba: LARGE_LBA_4K,
+            sectors: 256,
+            content: build(Opts::default()),
+        },
+        Part {
+            slot: 3,
+            first_lba: SMALL_LBA_4K,
+            sectors: 80,
+            content: dirty,
+        },
+    ];
+    gpt_disk_sized(&parts, K)
+}
+
+fn image_4k(bytes: &[u8]) -> TempFile {
+    TempFile::new(&vhdx_sized(bytes, &[], K))
+}
+
+/// The 4Kn disk with a backup GPT.
+fn backup_bytes_4k(array_lba: u64) -> Vec<u8> {
+    let mut bytes = gpt_bytes_4k();
+    add_backup_gpt_sized(&mut bytes, array_lba, K);
+    bytes
+}
+
+/// The byte offset of `lba` on the 4Kn disk.
+fn at_4k(lba: u64) -> usize {
+    usize::try_from(lba).unwrap() * K
+}
+
+/// `info` read the volume at 4,096-byte block `lba` with that dirty flag.
+fn assert_volume_4k(r: &Run, lba: u64, dirty: &str) {
+    // `assert_volume` counts in 512-byte units.
+    assert_volume(r, lba * 8, dirty);
+}
+
+#[test]
+fn a_4kn_gpt_is_read_with_the_vhdx_sector_size() {
+    let img = image_4k(&gpt_bytes_4k());
+    for (partition, lba, dirty) in [
+        ("2", LARGE_LBA_4K, "no"),
+        ("3", SMALL_LBA_4K, "yes"),
+        ("largest", LARGE_LBA_4K, "no"),
+    ] {
+        let r = run(&["info", "--vhdx", img.arg(), "--partition", partition]);
+        assert_volume_4k(&r, lba, dirty);
+        assert_eq!(r.stderr, "", "{partition}");
+    }
+    let cat = run(&["cat", "--vhdx", img.arg(), "\\big.bin"]);
+    assert_eq!(cat.code, 0, "{}", cat.stderr);
+    assert_eq!(cat.stdout, big());
+}
+
+#[test]
+fn a_damaged_4kn_primary_gpt_falls_back_to_the_backup() {
+    // The second backup array is not where it usually sits: it is read from its own LBA.
+    for (array_lba, at, fault) in [
+        (
+            BACKUP_ARRAY_LBA_4K,
+            at_4k(1) + 56,
+            "header: GPT header CRC does not match",
+        ),
+        (
+            BACKUP_ARRAY_LBA_4K,
+            at_4k(2) + 56,
+            "entries: GPT entry array CRC does not match",
+        ),
+        (
+            1000,
+            at_4k(1),
+            "header: GPT header signature is not \"EFI PART\"",
+        ),
+        // Past the first 512 bytes of the header's block: the whole block is read and checked.
+        (
+            BACKUP_ARRAY_LBA_4K,
+            at_4k(1) + 1000,
+            "header: a reserved GPT header field is not zero",
+        ),
+    ] {
+        let mut bytes = backup_bytes_4k(array_lba);
+        bytes[at] ^= 0xFF;
+        let img = image_4k(&bytes);
+        let r = run(&["info", "--vhdx", img.arg()]);
+        assert_volume_4k(&r, LARGE_LBA_4K, "no");
+        assert_eq!(
+            r.stderr,
+            format!("ntfskit: warning: primary GPT {fault}; using the backup GPT\n")
+        );
+    }
+}
+
+#[test]
+fn a_4kn_backup_gpt_needs_a_protective_mbr() {
+    let mut bytes = backup_bytes_4k(BACKUP_ARRAY_LBA_4K);
+    set_mbr_type(&mut bytes, 0x07);
+    bytes[at_4k(1) + 56] ^= 0xFF;
+    let img = image_4k(&bytes);
+    let r = run(&["ls", "--vhdx", img.arg(), "\\"]);
+    assert_eq!(r.code, 2, "{}{}", r.stderr, r.out());
+    assert!(
+        r.stderr
+            .contains("; backup not used: LBA 0 holds no protective MBR"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(r.stdout, b"");
+}
+
+/// The MBR's LBAs count 4,096-byte blocks: a record of 1,024 blocks from LBA 1 ends one block past
+/// this disk, though it would fit if the disk were counted in 512-byte blocks.
+#[test]
+fn a_4kn_mbr_record_is_checked_in_4096_byte_blocks() {
+    let mut bytes = backup_bytes_4k(BACKUP_ARRAY_LBA_4K);
+    // SizeInLBA of the first record: offset 446 + 12 (`diskkit/docs/sources.md`, Table 5.2).
+    bytes[458..462].copy_from_slice(&1024u32.to_le_bytes());
+    bytes[at_4k(1) + 56] ^= 0xFF;
+    let img = image_4k(&bytes);
+    let r = run(&["ls", "--vhdx", img.arg(), "\\"]);
+    assert_eq!(r.code, 2, "{}{}", r.stderr, r.out());
+    assert!(
+        r.stderr
+            .contains("; backup not used: LBA 0: MBR partition record 0 extends past the end"),
+        "{}",
+        r.stderr
+    );
+}
+
+/// The VHDX's sector size is the only one tried: a GPT laid out for the other size is not found.
+#[test]
+fn a_gpt_for_another_sector_size_than_the_vhdx_states_is_not_found() {
+    for (bytes, sector) in [(gpt_bytes(), K), (gpt_bytes_4k(), 512)] {
+        let img = TempFile::new(&vhdx_sized(&bytes, &[], sector));
+        let r = run(&["ls", "--vhdx", img.arg(), "\\"]);
+        assert_eq!(r.code, 2, "{sector}: {}{}", r.stderr, r.out());
+        assert!(
+            r.stderr.starts_with("ntfskit: gpt primary header: "),
+            "{sector}: {}",
+            r.stderr
+        );
+        assert_eq!(r.stdout, b"");
+    }
 }

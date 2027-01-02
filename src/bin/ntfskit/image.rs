@@ -2,9 +2,9 @@
 //! dependencies from crates.io; the default build does not use them.
 //!
 //! The chain follows `tests/real_volume.rs`: the VHDX is read by position
-//! (`vhdkit`), the GPT header is at LBA 1 and the entry array at `PartitionEntryLBA`, both with
-//! 512-byte logical blocks (a 4Kn disk is not handled), and the chosen entry becomes a byte range
-//! of the virtual disk. If that primary copy does not parse or verify, the backup copy (header in
+//! (`vhdkit`), the GPT header is at LBA 1 and the entry array at `PartitionEntryLBA`, and the
+//! chosen entry becomes a byte range of the virtual disk. Every LBA counts logical blocks of the
+//! size the VHDX states (512 or 4,096 bytes); no other size is tried. If that primary copy does not parse or verify, the backup copy (header in
 //! the last logical block, entry array at its `PartitionEntryLBA`) is used, with a warning,
 //! but only if LBA 0 holds a protective MBR: a disk reformatted with a legacy MBR can keep a
 //! stale backup GPT (UEFI 2.10, 5.3.2, as `diskkit`'s `docs/sources.md` records it).
@@ -25,8 +25,16 @@ const MAX_ENTRY_ARRAY: usize = 1 << 20;
 /// The most bad GPT entries warned about one by one.
 const MAX_ENTRY_WARNINGS: u32 = 16;
 
-/// The logical block size assumed for the GPT.
-const BLOCK: usize = 512;
+/// The size in bytes of one logical block of the disk, as the VHDX states it: 512 or 4,096
+/// (`vhdkit` refuses anything else).
+fn block_size(disk: &vhdkit::disk::Image<VhdxFile>) -> usize {
+    disk.logical_sector_size() as usize
+}
+
+/// The number of logical blocks of the disk.
+fn disk_blocks(disk: &vhdkit::disk::Image<VhdxFile>) -> u64 {
+    disk.virtual_size() / u64::from(disk.logical_sector_size())
+}
 
 struct VhdxFile(PosFile);
 
@@ -97,7 +105,8 @@ impl ByteSource for Partition {
 /// One GPT copy whose header and entry-array CRCs passed.
 struct Gpt {
     header: Header,
-    block: [u8; BLOCK],
+    /// The whole logical block that holds the header.
+    block: Vec<u8>,
     array: Vec<u8>,
 }
 
@@ -106,7 +115,7 @@ struct Gpt {
 fn read_gpt(disk: &vhdkit::disk::Image<VhdxFile>, lba: u64) -> Result<Gpt, Failure> {
     let read = |lba: u64, buf: &mut [u8]| {
         let at = lba
-            .checked_mul(BLOCK as u64)
+            .checked_mul(u64::from(disk.logical_sector_size()))
             .ok_or_else(|| Failure::bad("offset overflows"))?;
         disk.read_at(at, buf).map_err(|e| vhdx_failure(&e))
     };
@@ -117,7 +126,7 @@ fn read_gpt(disk: &vhdkit::disk::Image<VhdxFile>, lba: u64) -> Result<Gpt, Failu
     };
     let bad = |e: diskkit::gpt::Error| Failure::bad(e.to_string());
 
-    let mut block = [0u8; BLOCK];
+    let mut block = vec![0u8; block_size(disk)];
     let header = read(lba, &mut block)
         .and_then(|()| {
             let header = Header::parse(&block, lba).map_err(bad)?;
@@ -148,7 +157,7 @@ fn read_gpt(disk: &vhdkit::disk::Image<VhdxFile>, lba: u64) -> Result<Gpt, Failu
 /// `examine` requires `AlternateLBA` to name LBA 1 and the array to lie between `LastUsableLBA`
 /// and this header.
 fn read_backup_gpt(disk: &vhdkit::disk::Image<VhdxFile>) -> Result<Gpt, Failure> {
-    let blocks = disk.virtual_size() / BLOCK as u64;
+    let blocks = disk_blocks(disk);
     let last = blocks
         .checked_sub(1)
         .ok_or_else(|| Failure::bad("header: the disk is too small"))?;
@@ -157,7 +166,7 @@ fn read_backup_gpt(disk: &vhdkit::disk::Image<VhdxFile>) -> Result<Gpt, Failure>
         block: &gpt.block,
         array: &gpt.array,
     };
-    diskkit::gpt::examine(None, Some(copy), blocks, BLOCK, MAX_ENTRY_ARRAY)
+    diskkit::gpt::examine(None, Some(copy), blocks, block_size(disk), MAX_ENTRY_ARRAY)
         .backup
         .map_err(|e| Failure::bad(format!("header: {e}")))?;
     Ok(gpt)
@@ -165,7 +174,8 @@ fn read_backup_gpt(disk: &vhdkit::disk::Image<VhdxFile>) -> Result<Gpt, Failure>
 
 /// Refuse to use the backup GPT unless LBA 0 holds a protective MBR.
 fn require_protective_mbr(disk: &vhdkit::disk::Image<VhdxFile>) -> Result<(), Failure> {
-    let mut block = [0u8; BLOCK];
+    // The MBR is the first 512 bytes of LBA 0 whatever the block size; its LBAs count blocks.
+    let mut block = [0u8; diskkit::mbr::SECTOR_LEN];
     disk.read_at(0, &mut block).map_err(|e| {
         let f = vhdx_failure(&e);
         Failure {
@@ -174,7 +184,7 @@ fn require_protective_mbr(disk: &vhdkit::disk::Image<VhdxFile>) -> Result<(), Fa
         }
     })?;
     let mbr = diskkit::mbr::Sector::parse(&block)
-        .and_then(|sector| sector.validate(disk.virtual_size() / BLOCK as u64))
+        .and_then(|sector| sector.validate(disk_blocks(disk)))
         .map_err(|e| Failure::bad(format!("not used: LBA 0: {e}")))?;
     if mbr.protective().is_none() {
         return Err(Failure::bad("not used: LBA 0 holds no protective MBR"));
@@ -217,7 +227,8 @@ pub fn open(path: &Path, selection: PartSel) -> Result<Partition, Failure> {
     {
         used += 1;
         let range = entry.map_err(|e| e.to_string()).and_then(|entry| {
-            diskkit::part::ByteRange::from_gpt(&entry, 512, disk.virtual_size())
+            let block = u64::from(disk.logical_sector_size());
+            diskkit::part::ByteRange::from_gpt(&entry, block, disk.virtual_size())
                 .map_err(|e| e.to_string())
         });
         let r = match range {

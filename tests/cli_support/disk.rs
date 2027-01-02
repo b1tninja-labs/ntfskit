@@ -3,13 +3,16 @@
 //! **Derived, not real.** Nothing here is stated from memory:
 //!
 //! - the VHDX writer is the default layout of `ImageBuilder` in `vhdkit` (`tests/common/mod.rs`,
-//!   Apache-2.0, same owner), cut down to a non-differencing image with 512-byte logical sectors;
+//!   Apache-2.0, same owner), cut down to a non-differencing image with 512- or 4,096-byte logical
+//!   sectors;
 //!   its layouts are those of `vhdkit/docs/sources.md`;
 //! - the protective MBR and the GPT header are `protective_mbr` and `gpt_header_block` of
 //!   `diskkit` (`tests/common/mod.rs`), and the entry is `entry_bytes` of `diskkit`
 //!   (`tests/gpt.rs`), both Apache-2.0, same owner; their layouts are those of
 //!   `diskkit/docs/sources.md`. The two CRC fields, which `diskkit`'s builder leaves zero, are
-//!   filled with `diskkit::crc::crc32` as that file describes them.
+//!   filled with `diskkit::crc::crc32` as that file describes them;
+//! - with 4,096-byte blocks every LBA, the protective MBR's included, counts 4,096-byte blocks and
+//!   the entry array takes four of them (`diskkit/docs/sources.md`, "4096-byte logical blocks").
 
 use vhdkit::Guid;
 use vhdkit::crc32c::checksum;
@@ -19,7 +22,10 @@ const MB: usize = 1 << 20;
 const BLOCK: usize = MB;
 /// The size of the virtual disk.
 const DISK: usize = 4 * MB;
+/// The logical sector size of the functions without a `_sized` suffix.
 const SECTOR: usize = 512;
+/// The entry array: 128 entries of 128 bytes.
+const ARRAY: usize = 128 * 128;
 /// The BAT state of a block that is fully present.
 const FULLY_PRESENT: u64 = 6;
 
@@ -44,9 +50,16 @@ pub struct Part {
     pub content: Vec<u8>,
 }
 
-/// The raw bytes of a 4 MiB GPT disk holding `parts`.
+/// The raw bytes of a 4 MiB GPT disk with 512-byte logical blocks holding `parts`.
 pub fn gpt_disk(parts: &[Part]) -> Vec<u8> {
-    let total = (DISK / SECTOR) as u64;
+    gpt_disk_sized(parts, SECTOR)
+}
+
+/// As [`gpt_disk`], with logical blocks of `sector` bytes: the LBAs and lengths of `parts` count
+/// those blocks.
+pub fn gpt_disk_sized(parts: &[Part], sector: usize) -> Vec<u8> {
+    let total = (DISK / sector) as u64;
+    let array_blocks = (ARRAY / sector) as u64;
     let mut d = vec![0u8; DISK];
 
     // Protective MBR: one 0xEE record from LBA 1 over the rest of the disk.
@@ -58,8 +71,8 @@ pub fn gpt_disk(parts: &[Part]) -> Vec<u8> {
     d[510] = 0x55;
     d[511] = 0xAA;
 
-    // The entry array: 128 entries of 128 bytes at LBA 2.
-    let mut array = vec![0u8; 128 * 128];
+    // The entry array at LBA 2.
+    let mut array = vec![0u8; ARRAY];
     for p in parts {
         let e = &mut array[p.slot * 128..(p.slot + 1) * 128];
         // The ESP type GUID; the CLI does not look at the type, only at "used or not".
@@ -70,20 +83,20 @@ pub fn gpt_disk(parts: &[Part]) -> Vec<u8> {
         e[16..32].fill(u8::try_from(p.slot + 1).unwrap());
         put64(e, 32, p.first_lba);
         put64(e, 40, p.first_lba + p.sectors - 1);
-        assert!(p.content.len() as u64 <= p.sectors * SECTOR as u64);
-        let at = usize::try_from(p.first_lba).unwrap() * SECTOR;
+        assert!(p.content.len() as u64 <= p.sectors * sector as u64);
+        let at = usize::try_from(p.first_lba).unwrap() * sector;
         d[at..at + p.content.len()].copy_from_slice(&p.content);
     }
-    d[2 * SECTOR..2 * SECTOR + array.len()].copy_from_slice(&array);
+    d[2 * sector..2 * sector + array.len()].copy_from_slice(&array);
 
-    let h = &mut d[SECTOR..2 * SECTOR];
+    let h = &mut d[sector..2 * sector];
     h[0..8].copy_from_slice(b"EFI PART");
     put32(h, 8, 0x0001_0000);
     put32(h, 12, 92);
     put64(h, 24, 1);
     put64(h, 32, total - 1);
-    put64(h, 40, 34);
-    put64(h, 48, total - 34);
+    put64(h, 40, 2 + array_blocks);
+    put64(h, 48, total - 2 - array_blocks);
     for (i, x) in h[56..72].iter_mut().enumerate() {
         *x = 0xA0 + u8::try_from(i).unwrap();
     }
@@ -100,13 +113,17 @@ pub fn gpt_disk(parts: &[Part]) -> Vec<u8> {
 /// `AlternateLBA` swapped, and a copy of the entry array at `array_lba`, with `LastUsableLBA` the
 /// block before it (`diskkit/docs/sources.md`, "GPT" and "Real-image check").
 pub fn add_backup_gpt(d: &mut [u8], array_lba: u64) {
-    let last = (DISK / SECTOR) as u64 - 1;
-    let at = usize::try_from(array_lba).unwrap() * SECTOR;
-    let len = 128 * 128;
-    assert!(at + len <= DISK - SECTOR);
-    d.copy_within(2 * SECTOR..2 * SECTOR + len, at);
-    d.copy_within(SECTOR..2 * SECTOR, DISK - SECTOR);
-    let h = &mut d[DISK - SECTOR..];
+    add_backup_gpt_sized(d, array_lba, SECTOR);
+}
+
+/// [`add_backup_gpt`] for a disk from [`gpt_disk_sized`].
+pub fn add_backup_gpt_sized(d: &mut [u8], array_lba: u64, sector: usize) {
+    let last = (DISK / sector) as u64 - 1;
+    let at = usize::try_from(array_lba).unwrap() * sector;
+    assert!(at + ARRAY <= DISK - sector);
+    d.copy_within(2 * sector..2 * sector + ARRAY, at);
+    d.copy_within(sector..2 * sector, DISK - sector);
+    let h = &mut d[DISK - sector..];
     put64(h, 24, last);
     put64(h, 32, 1);
     put64(h, 48, array_lba - 1);
@@ -147,6 +164,12 @@ fn seal_gpt_header(h: &mut [u8]) {
 /// the file in reverse order, so a read that skips the block table gets the wrong bytes.
 /// A block listed in `lost` is marked present at a file offset past the end of the file.
 pub fn vhdx(disk: &[u8], lost: &[usize]) -> Vec<u8> {
+    vhdx_sized(disk, lost, SECTOR)
+}
+
+/// As [`vhdx`], with `sector` as the logical sector size the metadata states. The block table is
+/// the same for both sizes: the disk has fewer blocks than either chunk ratio.
+pub fn vhdx_sized(disk: &[u8], lost: &[usize], sector: usize) -> Vec<u8> {
     assert_eq!(disk.len(), DISK);
     // Header section 1 MB, BAT 1 MB, metadata region 1 MB, then payload.
     let mut img = vec![0u8; 3 * MB];
@@ -192,7 +215,7 @@ pub fn vhdx(disk: &[u8], lost: &[usize]) -> Vec<u8> {
         (Guid::ITEM_VIRTUAL_DISK_ID, vec![0xD1; 16], 6),
         (
             Guid::ITEM_LOGICAL_SECTOR_SIZE,
-            u32::try_from(SECTOR).unwrap().to_le_bytes().to_vec(),
+            u32::try_from(sector).unwrap().to_le_bytes().to_vec(),
             6,
         ),
         (

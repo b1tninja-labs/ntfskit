@@ -124,7 +124,8 @@ there (on Windows a read-only file is such a case: exit 3). The volume is only e
 
 Reads the volume from a GPT partition of a VHDX through [`vhdkit`](https://crates.io/crates/vhdkit) and
 [`diskkit`](https://crates.io/crates/diskkit) (optional dependencies, from crates.io). The chain follows
-`tests/real_volume.rs`: GPT header at LBA 1 with 512-byte logical blocks (4Kn disks are not handled),
+`tests/real_volume.rs`: GPT header at LBA 1, with the logical block size the VHDX states (512 or 4,096 bytes;
+no other size is tried, and every LBA, the protective MBR's included, counts those blocks),
 the backup GPT in the last block if the primary does not parse or verify (one warning line on stderr) and LBA 0 holds a
 protective MBR,
 `--partition N` is the Nth *used* GPT entry counted from 1, `--partition largest` the largest. A used entry whose range
@@ -149,7 +150,8 @@ Honest limits:
 
 - It reads one NTFS volume image, read-only. The layouts come from secondary documents (`sources.md`); one real volume (512-byte sectors) has agreed with them. Everything the tests show is that the program
   follows the library on derived images, not that Windows agrees.
-- No partition-table parsing without the `image` feature. 4Kn sectors are untested.
+- No partition-table parsing without the `image` feature. NTFS volumes with 4,096-byte sectors are untested; a 4Kn VHDX's GPT is
+  tested on derived images only.
 - `--vhdx` / `--partition` are tested on a small derived VHDX holding a GPT disk, not on a Windows-written one. The GPT
   header and entry-array CRCs are checked; a damaged primary GPT is read from the backup (with a warning), and exit 2
   means neither copy passed, or the backup was ruled out by LBA 0. The backup is looked for only in the disk's last
