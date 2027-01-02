@@ -1,7 +1,7 @@
 //! Bounds-checked little-endian reads from a byte slice.
 //!
-//! The byte order is the one the secondary documents imply (`docs/sources.md`); a real volume has
-//! not yet confirmed it. Every function returns [`Error::Truncated`] instead of panicking.
+//! The byte order is the one the secondary documents imply (`docs/sources.md`); one real
+//! volume agreed with it. Every function returns [`Error::Truncated`] instead of panicking.
 
 use crate::Error;
 

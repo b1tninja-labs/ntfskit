@@ -1,8 +1,9 @@
 //! The boot sector (rows `ntfs.boot.bpb` and `ntfs.boot.recordsize`).
 //!
 //! Layout source: `docs/sources.md`, section "Boot sector" (secondary documents LIBFSNTFS 4 and
-//! FLATCAP `files/boot.html`). **No normative specification of this structure exists** and none of
-//! it has been checked against a real volume. MS-FSCC 2.3.22 names the quantities only.
+//! FLATCAP `files/boot.html`). **No normative specification of this structure exists.** One real
+//! volume (512-byte sectors) agreed with the layout (`docs/sources.md`, "Real-volume check").
+//! MS-FSCC 2.3.22 names the quantities only.
 //!
 //! The 512 bytes, little-endian assumed:
 //!

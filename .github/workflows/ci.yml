@@ -9,8 +9,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
       - run: cargo fmt --check
@@ -22,8 +22,8 @@ jobs:
   msrv:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.85
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+      - uses: dtolnay/rust-toolchain@fe2a6b492f0a6e876680b967f83ad7deee724673 # 1.85 (installs 1.85.1)
       # `rust-toolchain.toml` pins `stable` and overrides the default toolchain, so name 1.85 explicitly with `+1.85`.
       - run: cargo +1.85 --version
       - run: cargo +1.85 test
@@ -33,8 +33,8 @@ jobs:
   features:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
       - run: cargo clippy --all-targets --features cli -- -D warnings
@@ -44,10 +44,21 @@ jobs:
       - run: cargo doc --no-deps --features image
         env:
           RUSTDOCFLAGS: -D warnings
+  # `tests/real_*.rs` and the Windows paths of the program are `cfg(windows)`, so only this job compiles them. The real
+  # tests return at once without NTFSKIT_REAL_IMAGE.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+      - run: cargo clippy --all-targets --features image -- -D warnings
+      - run: cargo test --features image
   # A version bump on main releases itself: this tags it and starts release.yml, which waits for the `release` approval.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [check, msrv, features]
+    needs: [check, msrv, features, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -1,13 +1,14 @@
 # Crate layout
 
-A single crate: `Cargo.toml`, `src/lib.rs`, `tests/`. `ntfskit-allocprobe/` is a separate crate (its own
-workspace) that holds the one `unsafe` item, a counting allocator, for the allocation probe.
+A single published crate: `Cargo.toml`, the library (`src/lib.rs`), the `ntfskit` program (`src/bin/ntfskit/`, feature
+`cli`; `--vhdx` and `--partition` need feature `image`), `examples/` and `tests/`. `ntfskit-allocprobe/` is a separate
+crate (its own workspace) that holds the one `unsafe` item, a counting allocator, for the allocation probe.
 
-- Library code lives under `src/`; keep `lib.rs` to module declarations and re-exports.
+- Library code lives under `src/`, outside `src/bin/`; keep `lib.rs` to module declarations and re-exports.
 - Integration tests live in `tests/` and use only the public API. Unit tests sit beside the code in
   `#[cfg(test)]` modules.
 - Lints are configured in the manifest (`[lints]`), not with `#![...]` attributes scattered in files.
-- The crate is `no_std` with `alloc`.
+- The library is `no_std` with `alloc`; the program uses `std`.
 
 ## Modules, by layer
 
@@ -46,8 +47,12 @@ Lower layers know nothing of higher ones.
 - `tests/common/mod.rs`: a small NTFS-shaped volume builder (512-byte sectors, 1,024-byte clusters and records, an
   eight-record MFT). **Derived, not real**: every byte is built by hand from the layouts in `docs/sources.md`.
 - Per-row test files (`boot`, `record`, `attr`, `attrlist`, `runs`, `index`, `lznt1`, `mft`, `read`, and others)
-  use the public API and the builder. Rows that are not built have `#[ignore]` stubs naming the row id (`spec`,
-  `consumer`, and parts of `mft`, `read`, `index`, `lznt1`); stubs are filled in, never deleted.
+  use the public API and the builder. Rows that are not built have `#[ignore]` stubs naming the row id (`spec` and
+  `consumer`); stubs are filled in, never deleted.
+- `tests/source_faults.rs`: a byte source that fails reads or whose `len` disagrees with what it serves.
+- `tests/cli*.rs` (feature `cli`; `cli_image` needs `image`): the program, run on derived images.
+- `tests/real_*.rs` (feature `image`, Windows): read-only checks against the volume named by `NTFSKIT_REAL_IMAGE`;
+  they return at once when it is unset.
 - `tests/crafted/mod.rs`: the table of damaged inputs. It is shared: `tests/hostile.rs` checks that each case ends in
   the expected error, and `ntfskit-allocprobe` runs the same table under a counting allocator with caps on the
   largest single allocation and the peak of live bytes.

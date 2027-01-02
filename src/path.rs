@@ -148,8 +148,8 @@ impl UpCase {
         }
     }
 
-    /// Compare two names: each unit folded, compared unit by unit, then by length. **Not
-    /// confirmed** to match the on-disk index order (module documentation).
+    /// Compare two names: each unit folded, compared unit by unit, then by length. It matched
+    /// the on-disk order of one directory of one real volume (module documentation).
     #[must_use]
     pub fn compare(&self, a: &[u16], b: &[u16]) -> Ordering {
         a.iter()

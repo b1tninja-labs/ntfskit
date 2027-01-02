@@ -1,7 +1,8 @@
 # Publishing to crates.io
 
 `ntfskit` 0.1.0 and `ntfskit-cli` 0.1.0 were published on 2026-12-05 (checked against the crates.io API on 2026-12-13).
-This page records that first publish and describes the next release. Adapted from the rdpkit page of the same name.
+Later releases of `ntfskit` (0.1.1, 0.1.2, 0.2.0) went through
+Trusted Publishing. This page records the first publish and describes how a release is made. Adapted from the rdpkit page of the same name.
 
 Source for the Trusted Publishing facts below: the crates.io page <https://crates.io/docs/trusted-publishing> as
 summarised in rdpkit's `docs/publishing.md` (read 2026-12-05 there; RFC 3691 is the design). Re-read it before relying on
@@ -45,8 +46,8 @@ Dependencies, as published in 0.1.0:
   version = "0.1.0", optional = true }`. Cargo drops `path` on publish and uses `version`.
 
 Since then the repository has dropped the two sibling paths: `vhdkit` and `diskkit` are plain registry requirements
-(`vhdkit` `version = "0.1.0"`, `diskkit` `version = "0.2.0"`), and only `ntfskit` is still a path dependency.
-`ntfskit-cli/README.md` says how to build against local checkouts.
+(`vhdkit` `version = "0.1.0"`, `diskkit` `version = "0.2.0"`; the published `ntfskit` 0.2.0 asks for `diskkit` 0.1.0), and
+there is no path dependency.
 
 ## What was checked before publishing (2026-12-05)
 
@@ -67,16 +68,18 @@ Since then the repository has dropped the two sibling paths: `vhdkit` and `diskk
 
 ## Setup for Trusted Publishing
 
-- GitHub environment `release` in `b1tninja-labs/ntfskit`: exists (seen 2026-12-13), with a required reviewer and a
+- GitHub environment `release` in `b1tninja-labs/ntfskit`: exists (seen 2027-01-01), with a required reviewer and a
   deployment policy allowing `v*` tags.
 - crates.io Trusted Publisher entry for `ntfskit`: repository owner `b1tninja-labs`, repository `ntfskit`, workflow
-  filename `release.yml`, environment `release`. 0.1.1 was published through it.
+  filename `release.yml`, environment `release`. 0.1.1, 0.1.2 and 0.2.0 were published through it (crates.io records the
+  GitHub run for each).
 
 ## The next release
 
 **0.1.1 was published on 2026-12-14** (UTC): the owner pushed the `v0.1.1` tag (at `a8fa9a8`), `release.yml` ran for
 the first time, the `release` environment was approved and both `ntfskit` and `ntfskit-cli` 0.1.1 are on crates.io
-through Trusted Publishing. Changes made after the tag are under "Unreleased" in `CHANGELOG.md`.
+through Trusted Publishing. `ntfskit` 0.1.2 (with `ntfskit-cli` 0.1.2, its last release) and 0.2.0 followed, both published
+on 2026-12-29 (UTC) from tags that the `ci` `release` job created. `CHANGELOG.md` lists what is not yet released.
 
 1. Bump `version` in `Cargo.toml`, update `CHANGELOG.md` and commit the lock files.
 2. Commit and push `main`. When every `ci` job passes, its `release` job (`.github/scripts/start-release.sh`) sees a
@@ -91,14 +94,24 @@ A published version cannot be deleted from crates.io, only yanked, so the approv
 
 ## Pinned actions
 
-The workflow pins each action to a commit, copied from rdpkit's `release.yml` (which looked them up on 2026-12-05):
-`actions/checkout` v6, `dtolnay/rust-toolchain` (stable) and `rust-lang/crates-io-auth-action` v1.0.6. Not
-re-verified here. `ci.yml` still uses floating tags; pin them the same way when its actions are next changed. Its `features`
-job builds and tests with `cli` and `image`.
+Both workflows pin every action to a commit; the comment beside each names the tag or branch.
+
+| Action | Tag or branch | Commit | Used in |
+|---|---|---|---|
+| `actions/checkout` | v6 | `d23441a48e516b6c34aea4fa41551a30e30af803` | `release.yml`, the `ci` `release` job |
+| `actions/checkout` | v4 (v4.4.0) | `11d5960a326750d5838078e36cf38b85af677262` | the other `ci` jobs |
+| `dtolnay/rust-toolchain` | `stable` | `39008827e6b4319a349e9a42dfc90579dd25f1ca` | `release.yml`, `ci` |
+| `dtolnay/rust-toolchain` | `1.85` (installs 1.85.1) | `fe2a6b492f0a6e876680b967f83ad7deee724673` | the `ci` `msrv` job |
+| `rust-lang/crates-io-auth-action` | v1.0.6 | `3268eb413133e2960fa4ae0e963ca76380c54cd9` | `release.yml` |
+
+The `release.yml` pins were copied from rdpkit's `release.yml` (which looked them up on 2026-12-05); the `ci.yml` pins of
+`checkout` v4 and `rust-toolchain` 1.85 were looked up with `gh api` on 2027-01-01, when `checkout` v6 and v1.0.6 of the
+auth action still pointed at the commits above. `dtolnay/rust-toolchain` picks the toolchain from the commit used, so its
+`stable` and `1.85` commits are not interchangeable. The `ci` `features` job builds and tests with `cli` and `image` on
+Linux; the `windows` job does so with `image` on Windows, where `tests/real_*.rs` and the Windows code compile.
 
 ## The MSRV job
 
-`rust-toolchain.toml` pins `stable`, which overrides the toolchain that `dtolnay/rust-toolchain@1.85` installs as the
-default. The `msrv` job therefore names the toolchain explicitly (`cargo +1.85 ...`), with and without `--features image`. Published `vhdkit` and `diskkit` 0.1.0 declare `rust-version` 1.85,
-and the CLI tests passed on 1.85 locally with and without the feature (2026-12-19). `ci.yml` has not yet run on GitHub
-runners with this change.
+`rust-toolchain.toml` pins `stable`, which overrides the toolchain that the `1.85` pin of `dtolnay/rust-toolchain`
+installs as the default. The `msrv` job therefore names the toolchain explicitly (`cargo +1.85 ...`), with and without `--features image`. Published `vhdkit` 0.1.0 and `diskkit` 0.2.0 declare
+`rust-version` 1.85, and the job passes on GitHub runners (the `ci` run of 2026-12-29).

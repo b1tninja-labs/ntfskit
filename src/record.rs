@@ -6,8 +6,8 @@
 //! (2), 8 `$LogFile` sequence number (8), 16 sequence (2), 18 hard link count (2), 20 first
 //! attribute offset (2), 22 flags (2), 24 bytes in use (4), 28 bytes allocated (4), 32 base record
 //! reference (8), 40 next attribute id (2). [`HEADER_LEN`] (42) bytes are read, through the last of
-//! these fields; later fields (FC: 0x2C record number) are not. Nothing here has been checked
-//! against a real volume.
+//! these fields; later fields (FC: 0x2C record number) are not. One real volume's records parsed
+//! with this layout (`docs/sources.md`, "Real-volume check").
 //!
 //! File reference: low 48 bits MFT index, high 16 bits sequence. That is normative for the file
 //! ID (MS-FSCC 2.1.9, 2.1.10); that the on-disk 8-byte reference has the same shape is S only.

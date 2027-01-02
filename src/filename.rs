@@ -1,7 +1,8 @@
 //! The `$FILE_NAME` attribute body (row `ntfs.attr.filename`).
 //!
-//! Layout from `docs/sources.md` ("`$FILE_NAME`": LIBFSNTFS 6.4, FLATCAP `file_name.html`), not
-//! checked against a real volume. The value is resident. Offsets: 0 parent file reference (8),
+//! Layout from `docs/sources.md` ("`$FILE_NAME`": LIBFSNTFS 6.4, FLATCAP `file_name.html`); one
+//! real volume showed namespaces 0 to 3 ("Real-volume check"). The value is resident. Offsets:
+//! 0 parent file reference (8),
 //! 8 creation, 16 modification, 24 MFT change, 32 access (8 each), 40 allocated size (8), 48 real
 //! size (8), 56 flags (4), 60 extended data: reparse tag or EA size (4), 64 name length in
 //! characters (1), 65 namespace (1), 66 the UTF-16LE name, not terminated.
