@@ -26,40 +26,52 @@ fn host_makes_short_names() -> bool {
 
 /// End to end only where the host has 8.3 names; elsewhere the two names are simply distinct.
 /// `extract.rs` tests the decision itself on every host.
+///
+/// Whether a *file* gets an alias depends on how it was published: a rename gives one, a hard link
+/// (used without `--force`) need not. So the file that wants the alias keeps its name or takes `~1`,
+/// and what must hold either way is that both contents are there, each in a file of its own.
+/// Directories always get the alias on such a host.
 #[test]
 fn an_8_3_alias_never_reaches_another_entry() {
     let aliases = host_makes_short_names();
     if !aliases {
         eprintln!("no 8.3 names on this host: the alias case is not exercised end to end");
     }
-    let (file, dir) = if aliases {
-        ("LONGFI~1.TXT~1", "LONGDI~1~1")
-    } else {
-        ("LONGFI~1.TXT", "LONGDI~1")
-    };
+    let dir = if aliases { "LONGDI~1~1" } else { "LONGDI~1" };
     let img = review();
-    let out = TempDir::new();
-    let args = ["extract", img.arg(), "\\al8", &out.join("o")];
-    let check = |r: &Run| {
+    let check = |out: &TempDir, r: &Run| {
         assert_eq!(r.code, 0, "{}", r.stderr);
-        assert_eq!(read(&out, "o/al8/longfilename.txt"), "first");
-        assert_eq!(read(&out, &format!("o/al8/{file}")), "second");
+        let listing = out.listing();
+        let suffixed = "o/al8/LONGFI~1.TXT~1";
+        let file = if aliases && listing.iter().any(|p| p == suffixed) {
+            suffixed
+        } else {
+            "o/al8/LONGFI~1.TXT"
+        };
         let mut expected = vec![
             "o/".to_owned(),
             "o/al8/".to_owned(),
             "o/al8/longfilename.txt".to_owned(),
-            format!("o/al8/{file}"),
+            file.to_owned(),
             "o/al8/longdirectoryname/".to_owned(),
             "o/al8/longdirectoryname/one.txt".to_owned(),
             format!("o/al8/{dir}/"),
             format!("o/al8/{dir}/two.txt"),
         ];
         expected.sort();
-        assert_eq!(out.listing(), expected);
+        assert_eq!(listing, expected);
+        assert_eq!(read(out, "o/al8/longfilename.txt"), "first");
+        assert_eq!(read(out, file), "second");
     };
-    check(&run(&args));
+    let out = TempDir::new();
+    let args = ["extract", img.arg(), "\\al8", &out.join("o")];
+    check(&out, &run(&args));
     // Again over what is there.
-    check(&run(&[args.as_slice(), &["--force"]].concat()));
+    check(&out, &run(&[args.as_slice(), &["--force"]].concat()));
+    // `--force` from the start publishes by rename, so the first file does take the alias.
+    let out = TempDir::new();
+    let args = ["extract", img.arg(), "\\al8", &out.join("o"), "--force"];
+    check(&out, &run(&args));
 }
 
 #[test]

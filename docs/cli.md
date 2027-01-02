@@ -79,7 +79,7 @@ trailing dot or space becomes `_` (so `.` and `..` cannot occur), a Windows devi
 sanitizing (case-insensitively) get `~1`, `~2`. The join is then checked to be exactly one plain component directly below
 its directory.
 
-A host with 8.3 names also answers to a short alias: after `longfilename.txt` is written, `LONGFI~1.TXT` names the same
+A host with 8.3 names also answers to a short alias: once `longfilename.txt` exists, `LONGFI~1.TXT` may name the same
 file. When something already answers to a name, `extract` asks the host what it is really called; if that differs by
 more than case, the name counts as taken and the entry gets `~N`, with `--force` too, for files, directories and streams.
 
