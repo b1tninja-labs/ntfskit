@@ -98,5 +98,5 @@ argument parsing and JSON. **Plan and status** (details in `docs/cli.md`):
   checked. `stat` follows `$ATTRIBUTE_LIST`; `extract --streams` writes named streams. Tests (default and `image`
   feature) use derived images and were shown to fail under mutation; a manual read-only run of `info`, `stat` and a capped
   `cat` against the real Windows Server 2025 image on 2026-12-05 worked.
-- **Left:** 4Kn sectors. No write, repair or format command, ever: read-only is a design rule.
+- **Left:** NTFS volumes with 4,096-byte sectors (the GPT of a 4Kn VHDX is read; derived images only). No write, repair or format command, ever: read-only is a design rule.
 

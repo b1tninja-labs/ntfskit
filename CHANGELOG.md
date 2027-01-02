@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ntfskit` program: streams whose names are not valid UTF-16 are reported by `stat` and copied by `extract --streams`
+  (an unpaired surrogate shows as U+FFFD); on Windows `cat --stream` accepts them too.
+- `--vhdx` reads the GPT, its backup and the protective MBR with the logical sector size the VHDX states, so a
+  4,096-byte-block disk is handled (derived images only; NTFS volumes with 4,096-byte sectors remain untested).
 - The `image` feature now uses `diskkit` 0.2.0; what the tool accepts is unchanged.
 - Tests for a `ByteSource` that returns errors or is shorter than it says (`tests/source_faults.rs`); no library change.
 
